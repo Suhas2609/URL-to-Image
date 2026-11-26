@@ -8,6 +8,8 @@ public sealed record IngestedImage(
     long FileSize,
     int Width,
     int Height,
+    long TotalPixels,
+    string? OriginalFileName,
     string Sha256,
     string SourceUrl,
     string FinalSourceUrl,

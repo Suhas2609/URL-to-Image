@@ -30,5 +30,6 @@ public static class ErrorCodes
     public const string VehicleNotFound = "VEHICLE_NOT_FOUND";
     public const string ImageNotFound = "IMAGE_NOT_FOUND";
     public const string ConcurrentUpdate = "CONCURRENT_UPDATE";
+    public const string ImageLimitReached = "IMAGE_LIMIT_REACHED";
     public const string InternalError = "INTERNAL_ERROR";
 }

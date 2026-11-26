@@ -52,22 +52,34 @@ builder.Services.AddOptions<BulkImportOptions>()
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
-// 2. Database registration (SQL Server primary; supports Sqlite provider when configured for local non-Windows/test runs)
-builder.Services.AddDbContext<ApplicationDbContext>(options =>
-{
-    string provider = builder.Configuration.GetValue<string>("DatabaseProvider") ?? "SqlServer";
-    string connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
-        ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is not configured.");
+builder.Services.AddOptions<GoogleDriveOptions>()
+    .Bind(builder.Configuration.GetSection(GoogleDriveOptions.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
 
-    if (string.Equals(provider, "Sqlite", StringComparison.OrdinalIgnoreCase))
+// 2. Database registration (SQL Server primary; supports Sqlite provider with dedicated EF migrations)
+string dbProvider = builder.Configuration.GetValue<string>("DatabaseProvider") ?? "SqlServer";
+
+if (string.Equals(dbProvider, "Sqlite", StringComparison.OrdinalIgnoreCase))
+{
+    builder.Services.AddDbContext<SqliteApplicationDbContext>((sp, options) =>
     {
-        options.UseSqlite(connectionString);
-    }
-    else
+        string connStr = sp.GetRequiredService<IConfiguration>().GetConnectionString("DefaultConnection")
+            ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is not configured.");
+        options.UseSqlite(connStr);
+    });
+    builder.Services.AddScoped<ApplicationDbContext>(sp =>
+        sp.GetRequiredService<SqliteApplicationDbContext>());
+}
+else
+{
+    builder.Services.AddDbContext<ApplicationDbContext>((sp, options) =>
     {
-        options.UseSqlServer(connectionString);
-    }
-});
+        string connStr = sp.GetRequiredService<IConfiguration>().GetConnectionString("DefaultConnection")
+            ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is not configured.");
+        options.UseSqlServer(connStr);
+    });
+}
 
 // 3. Controllers, Validation error shaping (400 VALIDATION_FAILED), ProblemDetails, and GlobalExceptionHandler
 builder.Services.AddControllers()
@@ -129,10 +141,28 @@ builder.Services.AddHttpClient(DirectImageRetriever.HttpClientName, client =>
     };
 });
 
+builder.Services.AddHttpClient(GoogleDriveApiRetriever.HttpClientName, client =>
+{
+    client.Timeout = Timeout.InfiniteTimeSpan; // Enforced per-request by GoogleDriveApiRetriever
+})
+.ConfigurePrimaryHttpMessageHandler(sp =>
+{
+    var retrievalOptions = sp.GetRequiredService<IOptions<RetrievalOptions>>().Value;
+    return new System.Net.Http.SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate | System.Net.DecompressionMethods.Brotli,
+        ConnectTimeout = TimeSpan.FromSeconds(retrievalOptions.ConnectTimeoutSeconds),
+        PooledConnectionLifetime = TimeSpan.FromSeconds(retrievalOptions.PooledConnectionLifetimeSeconds),
+        MaxResponseHeadersLength = 64
+    };
+});
+
 // 5. Retrieval and application services
 builder.Services.AddScoped<DirectImageRetriever>();
 builder.Services.AddScoped<HtmlImageRetriever>();
-builder.Services.AddScoped<GoogleDriveImageRetriever>();
+builder.Services.AddScoped<GoogleDriveApiRetriever>();
 builder.Services.AddScoped<RetrievalOrchestrator>();
 builder.Services.AddScoped<ImageIngestionService>();
 builder.Services.AddScoped<IImageIngestionService>(sp => sp.GetRequiredService<ImageIngestionService>());
@@ -161,11 +191,12 @@ var app = builder.Build();
 // 7. Startup storage root verification: outside web root, created, and writable
 InitializeAndVerifyStorageRoot(app.Services, app.Environment);
 
-if (string.Equals(builder.Configuration.GetValue<string>("DatabaseProvider"), "Sqlite", StringComparison.OrdinalIgnoreCase))
+if (string.Equals(builder.Configuration.GetValue<string>("DatabaseProvider"), "Sqlite", StringComparison.OrdinalIgnoreCase) &&
+    !builder.Configuration.GetValue<bool>("SkipStartupMigrate"))
 {
     using var scope = app.Services.CreateScope();
-    var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-    db.Database.EnsureCreated();
+    var db = scope.ServiceProvider.GetRequiredService<SqliteApplicationDbContext>();
+    db.Database.Migrate();
 }
 
 app.UseExceptionHandler();

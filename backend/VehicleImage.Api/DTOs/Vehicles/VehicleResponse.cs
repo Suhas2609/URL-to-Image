@@ -16,5 +16,6 @@ public sealed record VehicleResponse(
     string? Format,
     string? RetrievalStrategy,
     DateTime CreatedAt,
-    DateTime UpdatedAt
+    DateTime UpdatedAt,
+    IReadOnlyList<VehicleImageItemResponse>? Images = null
 );

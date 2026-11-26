@@ -64,18 +64,42 @@ export default function VehicleForm({ onVehicleCreated }) {
     setFeedback(null);
 
     try {
-      const result = await createVehicle({
+      const parsedUrls = imageUrl
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+
+      const payload = {
         make: make.trim(),
         model: model.trim(),
         variant: variant.trim() || null,
         year: Number(year),
-        imageUrl: imageUrl.trim()
-      });
+        ...(parsedUrls.length > 1
+          ? { imageUrls: parsedUrls }
+          : { imageUrl: parsedUrls[0] || '' })
+      };
+
+      const result = await createVehicle(payload);
+
+      const addedCount = result.successfulCount ?? 1;
+      const failedCount = result.failedCount ?? 0;
+      const skippedCount = result.skippedCount ?? 0;
+
+      let detail =
+        addedCount > 1
+          ? `Stored ${addedCount} images internally (Primary: ${result.imageUrl}, Vehicle ID: ${result.vehicleId}).`
+          : `Stored internally at ${result.imageUrl} (Vehicle ID: ${result.vehicleId}).`;
+
+      if (failedCount > 0 || skippedCount > 0) {
+        detail += ` (${failedCount} failed, ${skippedCount} skipped due to limit.)`;
+      }
 
       setFeedback({
         type: 'success',
         code: result.status,
-        detail: `Stored internally at ${result.imageUrl} (Vehicle ID: ${result.vehicleId}).`
+        detail,
+        failures: result.failures || [],
+        skipped: result.skipped || []
       });
 
       setMake('');
@@ -199,15 +223,14 @@ export default function VehicleForm({ onVehicleCreated }) {
 
         <div className="field-group">
           <label className="field-label" htmlFor="vehicle-image-url">
-            Supplier Image, Webpage, or Google Drive URL
+            Supplier Image, Webpage, or Google Drive URL(s)
           </label>
-          <input
+          <textarea
             id="vehicle-image-url"
-            type="text"
+            rows={2}
             required
-            maxLength={2048}
             className="field-input field-input-mono"
-            placeholder="https://drive.google.com/file/d/... or https://supplier.example.com/image.jpg"
+            placeholder="https://drive.google.com/file/d/... or one URL per line (max 10)"
             value={imageUrl}
             onChange={(e) => setImageUrl(e.target.value)}
             disabled={submitting}
@@ -235,6 +258,15 @@ export default function VehicleForm({ onVehicleCreated }) {
             )}
           </div>
           <p className="feedback-detail">{feedback.detail}</p>
+          {feedback.failures && feedback.failures.length > 0 && (
+            <ul className="partial-failures-list">
+              {feedback.failures.map((item, idx) => (
+                <li key={idx}>
+                  <code>{item.errorCode}</code>: {item.errorMessage}
+                </li>
+              ))}
+            </ul>
+          )}
           {feedback.traceId && <div className="feedback-meta">Trace ID: {feedback.traceId}</div>}
         </div>
       )}

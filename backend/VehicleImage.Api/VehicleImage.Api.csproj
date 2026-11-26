@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>VehicleImageSystem-Api-fd9a1760-4821-4c92-9b14-8e2948914011</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>

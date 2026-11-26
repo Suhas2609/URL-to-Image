@@ -41,6 +41,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             var settings = new Dictionary<string, string?>
             {
                 ["DatabaseProvider"] = "Sqlite",
+                ["SkipStartupMigrate"] = "true",
                 ["ConnectionStrings:DefaultConnection"] = $"Data Source={TempSqliteDbPath}",
                 ["Storage:RootPath"] = TempStorageRoot,
                 ["Retrieval:MaxDownloadBytes"] = (512 * 1024).ToString(), // 512 KB cap for fast streaming tests
@@ -61,7 +62,10 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         builder.ConfigureServices(services =>
         {
             // Map mock hostname "supplier.test" to local Kestrel MockSupplierServer in test environment
-            services.PostConfigure<HttpClientFactoryOptions>(DirectImageRetriever.HttpClientName, options =>
+            services.PostConfigure<HttpClientFactoryOptions>(DirectImageRetriever.HttpClientName, ConfigureTestHandler);
+            services.PostConfigure<HttpClientFactoryOptions>(GoogleDriveApiRetriever.HttpClientName, ConfigureTestHandler);
+
+            static void ConfigureTestHandler(HttpClientFactoryOptions options)
             {
                 options.HttpMessageHandlerBuilderActions.Add(handlerBuilder =>
                 {
@@ -98,7 +102,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
                         }
                     };
                 });
-            });
+            }
 
             _serviceOverrides?.Invoke(services);
 

@@ -10,16 +10,31 @@ public sealed class RetrievalOrchestrator
 {
     private readonly DirectImageRetriever _directRetriever;
     private readonly HtmlImageRetriever _htmlRetriever;
-    private readonly GoogleDriveImageRetriever _googleDriveRetriever;
+    private readonly GoogleDriveApiRetriever _googleDriveRetriever;
 
     public RetrievalOrchestrator(
         DirectImageRetriever directRetriever,
         HtmlImageRetriever htmlRetriever,
-        GoogleDriveImageRetriever googleDriveRetriever)
+        GoogleDriveApiRetriever googleDriveRetriever)
     {
         _directRetriever = directRetriever;
         _htmlRetriever = htmlRetriever;
         _googleDriveRetriever = googleDriveRetriever;
+    }
+
+    public bool IsGoogleDriveFolder(Uri source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return _googleDriveRetriever.TryClassifyUrl(source, out DriveTarget target) &&
+               target.Kind == DriveTargetKind.Folder;
+    }
+
+    public IAsyncEnumerable<DriveFolderItemResult> RetrieveDriveFolderAsync(
+        Uri source,
+        Func<int> getRemainingBudget,
+        CancellationToken cancellationToken = default)
+    {
+        return _googleDriveRetriever.RetrieveFolderAsync(source, getRemainingBudget, cancellationToken);
     }
 
     public async IAsyncEnumerable<RetrievedImage> RetrieveCandidatesAsync(
@@ -30,7 +45,7 @@ public sealed class RetrievalOrchestrator
 
         if (_googleDriveRetriever.CanHandle(source))
         {
-            yield return await _googleDriveRetriever.RetrieveAsync(source, cancellationToken);
+            yield return await _googleDriveRetriever.RetrieveFileAsync(source, cancellationToken);
             yield break;
         }
 
@@ -50,7 +65,7 @@ public sealed class RetrievalOrchestrator
                 initialFetch.Dispose();
                 transferredOwnership = true;
 
-                RetrievedImage driveImage = await _googleDriveRetriever.RetrieveAsync(
+                RetrievedImage driveImage = await _googleDriveRetriever.RetrieveFileAsync(
                     redirectedDriveUrl,
                     cancellationToken);
                 yield return new RetrievedImage
@@ -60,7 +75,8 @@ public sealed class RetrievalOrchestrator
                     SourceUrl = source,
                     FinalSourceUrl = driveImage.FinalSourceUrl,
                     FileSize = driveImage.FileSize,
-                    Strategy = driveImage.Strategy
+                    Strategy = driveImage.Strategy,
+                    OriginalFileName = driveImage.OriginalFileName
                 };
                 yield break;
             }

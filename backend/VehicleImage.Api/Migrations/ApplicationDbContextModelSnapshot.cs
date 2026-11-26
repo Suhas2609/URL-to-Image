@@ -97,6 +97,10 @@ namespace VehicleImage.Api.Migrations
                     b.Property<int>("Height")
                         .HasColumnType("int");
 
+                    b.Property<string>("OriginalFileName")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
                     b.Property<string>("RetrievalStrategy")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -123,6 +127,9 @@ namespace VehicleImage.Api.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
 
+                    b.Property<long>("TotalPixels")
+                        .HasColumnType("bigint");
+
                     b.Property<DateTime>("UpdatedAt")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("datetime2")
@@ -139,14 +146,15 @@ namespace VehicleImage.Api.Migrations
                     b.HasIndex("StorageKey")
                         .IsUnique();
 
-                    b.HasIndex("VehicleId")
-                        .IsUnique();
+                    b.HasIndex("VehicleId");
 
                     b.ToTable("VehicleImages", null, t =>
                         {
                             t.HasCheckConstraint("CK_VehicleImages_FileSize", "[FileSize] > 0");
 
                             t.HasCheckConstraint("CK_VehicleImages_Height", "[Height] > 0");
+
+                            t.HasCheckConstraint("CK_VehicleImages_TotalPixels", "[TotalPixels] > 0");
 
                             t.HasCheckConstraint("CK_VehicleImages_Width", "[Width] > 0");
                         });
@@ -155,8 +163,8 @@ namespace VehicleImage.Api.Migrations
             modelBuilder.Entity("VehicleImage.Api.Entities.VehicleImage", b =>
                 {
                     b.HasOne("VehicleImage.Api.Entities.Vehicle", "Vehicle")
-                        .WithOne("Image")
-                        .HasForeignKey("VehicleImage.Api.Entities.VehicleImage", "VehicleId")
+                        .WithMany("Images")
+                        .HasForeignKey("VehicleId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
@@ -165,7 +173,7 @@ namespace VehicleImage.Api.Migrations
 
             modelBuilder.Entity("VehicleImage.Api.Entities.Vehicle", b =>
                 {
-                    b.Navigation("Image");
+                    b.Navigation("Images");
                 });
 #pragma warning restore 612, 618
         }

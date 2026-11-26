@@ -115,6 +115,30 @@ public sealed class VehicleServiceCancellationTests
         Assert.All(storage.DeleteTokenCanceledStates, Assert.False);
     }
 
+    [Fact]
+    public async Task AddImagesAsync_CancellationDuringPersistence_DeletesNewFileAndPreservesExistingImage()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var storage = new TrackingStorage();
+        var ingestion = new StubIngestionService(NewImage());
+        await using var harness = await ServiceHarness.CreateAsync(
+            storage,
+            ingestion,
+            new CancelOnCommandInterceptor(cancellation),
+            seedExistingImage: true);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => harness.Service.AddImagesAsync(
+                harness.VehicleId,
+                new AddVehicleImagesRequest { ImageUrl = "https://supplier.test/new.jpg" },
+                cancellation.Token));
+
+        Assert.Equal(["vehicles/new.jpg"], storage.DeletedKeys);
+        Assert.All(storage.DeleteTokenCanceledStates, Assert.False);
+        Assert.DoesNotContain("vehicles/old.jpg", storage.DeletedKeys);
+        await harness.AssertExistingImageAsync();
+    }
+
     private static CreateVehicleRequest NewCreateRequest() => new()
     {
         Make = "Test",
@@ -136,6 +160,8 @@ public sealed class VehicleServiceCancellationTests
         4,
         2,
         2,
+        4,
+        null,
         "hash",
         "https://supplier.test/new.jpg",
         "https://supplier.test/new.jpg",
@@ -189,23 +215,27 @@ public sealed class VehicleServiceCancellationTests
                     Year = 2025,
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow,
-                    Image = new VehicleImageEntity
-                    {
-                        Id = Guid.Parse("cccccccc-cccc-cccc-cccc-cccccccccccc"),
-                        StorageKey = "vehicles/old.jpg",
-                        SourceUrl = "https://supplier.test/old.jpg",
-                        FinalSourceUrl = "https://supplier.test/old.jpg",
-                        ContentType = "image/jpeg",
-                        FileSize = 4,
-                        Width = 2,
-                        Height = 2,
-                        Format = "JPEG",
-                        RetrievalStrategy = "Direct",
-                        Status = ImageStatus.Completed,
-                        Sha256 = "old-hash",
-                        CreatedAt = DateTime.UtcNow,
-                        UpdatedAt = DateTime.UtcNow
-                    }
+                    Images =
+                    [
+                        new VehicleImageEntity
+                        {
+                            Id = Guid.Parse("cccccccc-cccc-cccc-cccc-cccccccccccc"),
+                            StorageKey = "vehicles/old.jpg",
+                            SourceUrl = "https://supplier.test/old.jpg",
+                            FinalSourceUrl = "https://supplier.test/old.jpg",
+                            ContentType = "image/jpeg",
+                            FileSize = 4,
+                            Width = 2,
+                            Height = 2,
+                            TotalPixels = 4,
+                            Format = "JPEG",
+                            RetrievalStrategy = "Direct",
+                            Status = ImageStatus.Completed,
+                            Sha256 = "old-hash",
+                            CreatedAt = DateTime.UtcNow,
+                            UpdatedAt = DateTime.UtcNow
+                        }
+                    ]
                 };
                 seedContext.Vehicles.Add(vehicle);
                 await seedContext.SaveChangesAsync();
@@ -281,6 +311,17 @@ public sealed class VehicleServiceCancellationTests
         {
             _beforeReturn?.Invoke();
             return Task.FromResult(_image);
+        }
+
+        public Task<MultiImageIngestionResult> IngestMultipleAsync(IReadOnlyList<string> sourceUrls, CancellationToken cancellationToken = default)
+        {
+            _beforeReturn?.Invoke();
+            return Task.FromResult(new MultiImageIngestionResult(
+                SubmittedSourceCount: sourceUrls.Count,
+                TotalDiscovered: 1,
+                Succeeded: [_image],
+                Failed: [],
+                Skipped: []));
         }
     }
 

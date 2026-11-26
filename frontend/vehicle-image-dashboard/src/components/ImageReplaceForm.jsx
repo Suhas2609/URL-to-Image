@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { replaceImage } from '../services/vehicleApi';
 
-export default function ImageReplaceForm({ vehicleId, onReplaced, onCancel }) {
+export default function ImageReplaceForm({ vehicleId, imageId, onReplaced, onCancel }) {
   const [newUrl, setNewUrl] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -14,7 +14,7 @@ export default function ImageReplaceForm({ vehicleId, onReplaced, onCancel }) {
     setError(null);
 
     try {
-      const result = await replaceImage(vehicleId, newUrl.trim());
+      const result = await replaceImage(vehicleId, imageId, newUrl.trim());
       setNewUrl('');
       onReplaced(result);
     } catch (err) {
@@ -31,7 +31,7 @@ export default function ImageReplaceForm({ vehicleId, onReplaced, onCancel }) {
   return (
     <form className="replace-drawer" onSubmit={handleSubmit}>
       <label className="field-label" htmlFor={`replace-url-${vehicleId}`}>
-        Replace Supplier Image URL
+        Replace Selected Image URL
       </label>
       <input
         id={`replace-url-${vehicleId}`}

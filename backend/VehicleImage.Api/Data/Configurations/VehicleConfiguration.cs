@@ -39,9 +39,9 @@ public class VehicleConfiguration : IEntityTypeConfiguration<Vehicle>
             .IsRequired()
             .HasDefaultValueSql("SYSUTCDATETIME()");
 
-        builder.HasOne(v => v.Image)
+        builder.HasMany(v => v.Images)
             .WithOne(image => image.Vehicle)
-            .HasForeignKey<VehicleImageEntity>(image => image.VehicleId)
+            .HasForeignKey(image => image.VehicleId)
             .OnDelete(DeleteBehavior.Cascade);
     }
 }

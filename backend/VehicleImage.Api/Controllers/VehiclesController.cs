@@ -83,6 +83,49 @@ public sealed class VehiclesController : ControllerBase
         return Ok(vehicle);
     }
 
+    [HttpPost("{vehicleId:guid}/images")]
+    [ProducesResponseType(typeof(AddVehicleImagesResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<AddVehicleImagesResponse>> AddImages(
+        Guid vehicleId,
+        [FromBody] AddVehicleImagesRequest request,
+        CancellationToken cancellationToken)
+    {
+        AddVehicleImagesResponse result = await _vehicleService.AddImagesAsync(vehicleId, request, cancellationToken);
+        return Ok(result);
+    }
+
+    [HttpPut("{vehicleId:guid}/images/{imageId:guid}")]
+    [ProducesResponseType(typeof(ImageSubmissionResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<ImageSubmissionResponse>> ReplaceSpecificImage(
+        Guid vehicleId,
+        Guid imageId,
+        [FromBody] ReplaceVehicleImageRequest request,
+        CancellationToken cancellationToken)
+    {
+        ImageSubmissionResponse result = await _vehicleService.ReplaceImageAsync(vehicleId, imageId, request, cancellationToken);
+        return Ok(result);
+    }
+
+    [HttpDelete("{vehicleId:guid}/images/{imageId:guid}")]
+    [ProducesResponseType(typeof(VehicleResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<VehicleResponse>> DeleteImage(
+        Guid vehicleId,
+        Guid imageId,
+        CancellationToken cancellationToken)
+    {
+        VehicleResponse result = await _vehicleService.DeleteImageAsync(vehicleId, imageId, cancellationToken);
+        return Ok(result);
+    }
+
     [HttpPut("{id:guid}/image")]
     [ProducesResponseType(typeof(ImageSubmissionResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]

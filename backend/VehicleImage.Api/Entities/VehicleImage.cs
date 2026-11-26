@@ -17,6 +17,8 @@ public class VehicleImage
     public long FileSize { get; set; }
     public int Width { get; set; }
     public int Height { get; set; }
+    public long TotalPixels { get; set; }
+    public string? OriginalFileName { get; set; }
     public required string Format { get; set; }
     public required string RetrievalStrategy { get; set; }
     public ImageStatus Status { get; set; } = ImageStatus.Completed;

@@ -99,8 +99,27 @@ export async function createVehicle(payload) {
   });
 }
 
-export async function replaceImage(vehicleId, imageUrl) {
-  return request(`${API_BASE}/api/vehicles/${encodeURIComponent(vehicleId)}/image`, {
+export async function addVehicleImages(vehicleId, imageUrls) {
+  const payload = Array.isArray(imageUrls)
+    ? { imageUrls }
+    : { imageUrl: imageUrls };
+
+  return request(`${API_BASE}/api/vehicles/${encodeURIComponent(vehicleId)}/images`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json'
+    },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function replaceImage(vehicleId, imageId, imageUrl) {
+  const endpoint = imageId
+    ? `${API_BASE}/api/vehicles/${encodeURIComponent(vehicleId)}/images/${encodeURIComponent(imageId)}`
+    : `${API_BASE}/api/vehicles/${encodeURIComponent(vehicleId)}/image`;
+
+  return request(endpoint, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -108,6 +127,16 @@ export async function replaceImage(vehicleId, imageUrl) {
     },
     body: JSON.stringify({ imageUrl })
   });
+}
+
+export async function deleteVehicleImage(vehicleId, imageId) {
+  return request(
+    `${API_BASE}/api/vehicles/${encodeURIComponent(vehicleId)}/images/${encodeURIComponent(imageId)}`,
+    {
+      method: 'DELETE',
+      headers: { Accept: 'application/json' }
+    }
+  );
 }
 
 export async function importVehiclesCsv(file) {

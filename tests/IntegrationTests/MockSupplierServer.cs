@@ -25,6 +25,8 @@ public sealed class MockSupplierServer : IAsyncDisposable
     public int Port => BaseUri.Port;
 
     public byte[] ValidJpegBytes { get; private set; } = null!;
+    public byte[] ValidLargeJpegBytes { get; private set; } = null!;
+    public byte[] ValidMediumPngBytes { get; private set; } = null!;
     public byte[] ValidPngBytes { get; private set; } = null!;
     public byte[] ValidWebPBytes { get; private set; } = null!;
     public byte[] CorruptedJpegBytes { get; private set; } = null!;
@@ -93,8 +95,150 @@ public sealed class MockSupplierServer : IAsyncDisposable
 
         // 1. Image fixtures
         app.MapGet("/fixtures/images/valid-car.jpg", () => Results.Bytes(ValidJpegBytes, "image/jpeg"));
+        app.MapGet("/fixtures/images/large-car.jpg", () => Results.Bytes(ValidLargeJpegBytes, "image/jpeg"));
+        app.MapGet("/fixtures/images/medium-car.png", () => Results.Bytes(ValidMediumPngBytes, "image/png"));
         app.MapGet("/fixtures/images/valid-car.png", () => Results.Bytes(ValidPngBytes, "image/png"));
         app.MapGet("/fixtures/images/valid-car.webp", () => Results.Bytes(ValidWebPBytes, "image/webp"));
+
+        // 1b. Mock Google Drive API v3 endpoints (requires X-Goog-Api-Key header)
+        app.MapGet("/drive/v3/files/{fileId}", (string fileId, HttpContext ctx) =>
+        {
+            if (string.IsNullOrWhiteSpace(ctx.Request.Headers["X-Goog-Api-Key"]))
+            {
+                return Results.Json(new { error = new { code = 403, message = "API key missing" } }, statusCode: 403);
+            }
+
+            string? alt = ctx.Request.Query["alt"];
+            if (string.Equals(alt, "media", StringComparison.OrdinalIgnoreCase))
+            {
+                return fileId switch
+                {
+                    "drive-file-valid-jpg-12345" => Results.Bytes(ValidLargeJpegBytes, "image/jpeg"),
+                    "drive-file-valid-png-12345" => Results.Bytes(ValidMediumPngBytes, "image/png"),
+                    "drive-file-valid-webp-12345" => Results.Bytes(ValidWebPBytes, "image/webp"),
+                    "drive-file-corrupted-12345" => Results.Bytes(CorruptedJpegBytes, "image/jpeg"),
+                    _ => Results.StatusCode(404)
+                };
+            }
+
+            return fileId switch
+            {
+                "drive-file-valid-jpg-12345" => Results.Json(new
+                {
+                    id = fileId,
+                    name = "front-angle.jpg",
+                    mimeType = "image/jpeg",
+                    size = ValidLargeJpegBytes.Length.ToString(),
+                    trashed = false,
+                    capabilities = new { canDownload = true }
+                }),
+                "drive-file-valid-png-12345" => Results.Json(new
+                {
+                    id = fileId,
+                    name = "side-angle.png",
+                    mimeType = "image/png",
+                    size = ValidMediumPngBytes.Length.ToString(),
+                    trashed = false,
+                    capabilities = new { canDownload = true }
+                }),
+                "drive-file-valid-webp-12345" => Results.Json(new
+                {
+                    id = fileId,
+                    name = "rear-angle.webp",
+                    mimeType = "image/webp",
+                    size = ValidWebPBytes.Length.ToString(),
+                    trashed = false,
+                    capabilities = new { canDownload = true }
+                }),
+                "drive-file-corrupted-12345" => Results.Json(new
+                {
+                    id = fileId,
+                    name = "broken.jpg",
+                    mimeType = "image/jpeg",
+                    size = CorruptedJpegBytes.Length.ToString(),
+                    trashed = false,
+                    capabilities = new { canDownload = true }
+                }),
+                "drive-file-nodownload-12345" => Results.Json(new
+                {
+                    id = fileId,
+                    name = "restricted.jpg",
+                    mimeType = "image/jpeg",
+                    size = "1000",
+                    trashed = false,
+                    capabilities = new { canDownload = false }
+                }),
+                "drive-file-trashed-12345" => Results.Json(new
+                {
+                    id = fileId,
+                    name = "deleted.jpg",
+                    mimeType = "image/jpeg",
+                    size = "1000",
+                    trashed = true,
+                    capabilities = new { canDownload = true }
+                }),
+                "drive-file-private-12345" => Results.Json(
+                    new { error = new { code = 404, message = "File not found" } },
+                    statusCode: 404),
+                _ => Results.StatusCode(404)
+            };
+        });
+
+        app.MapGet("/drive/v3/files", (HttpContext ctx) =>
+        {
+            if (string.IsNullOrWhiteSpace(ctx.Request.Headers["X-Goog-Api-Key"]))
+            {
+                return Results.Json(new { error = new { code = 403, message = "API key missing" } }, statusCode: 403);
+            }
+
+            string q = ctx.Request.Query["q"].ToString();
+            string? pageToken = ctx.Request.Query["pageToken"];
+
+            if (q.Contains("drive-folder-paginated-12345", StringComparison.Ordinal))
+            {
+                if (string.IsNullOrEmpty(pageToken))
+                {
+                    return Results.Json(new
+                    {
+                        nextPageToken = "page-2",
+                        files = new object[]
+                        {
+                            new { id = "drive-file-valid-png-12345", name = "01-side.png", mimeType = "image/png", size = ValidMediumPngBytes.Length.ToString(), trashed = false, capabilities = new { canDownload = true } },
+                            new { id = "drive-doc-ignored-12345", name = "spec-sheet.pdf", mimeType = "application/pdf", size = "5000", trashed = false, capabilities = new { canDownload = true } },
+                            new { id = "drive-subfolder-ignored", name = "nested-folder", mimeType = "application/vnd.google-apps.folder", size = "0", trashed = false },
+                            new { id = "drive-file-corrupted-12345", name = "02-corrupted.jpg", mimeType = "image/jpeg", size = CorruptedJpegBytes.Length.ToString(), trashed = false, capabilities = new { canDownload = true } }
+                        }
+                    });
+                }
+
+                return Results.Json(new
+                {
+                    nextPageToken = (string?)null,
+                    files = new object[]
+                    {
+                        new { id = "drive-file-valid-jpg-12345", name = "03-front.jpg", mimeType = "image/jpeg", size = ValidLargeJpegBytes.Length.ToString(), trashed = false, capabilities = new { canDownload = true } },
+                        new { id = "drive-file-valid-webp-12345", name = "04-rear.webp", mimeType = "image/webp", size = ValidWebPBytes.Length.ToString(), trashed = false, capabilities = new { canDownload = true } }
+                    }
+                });
+            }
+
+            if (q.Contains("drive-folder-large-12345", StringComparison.Ordinal))
+            {
+                var files = Enumerable.Range(1, 12).Select(i => new
+                {
+                    id = "drive-file-valid-webp-12345",
+                    name = $"img-{i:D2}.webp",
+                    mimeType = "image/webp",
+                    size = ValidWebPBytes.Length.ToString(),
+                    trashed = false,
+                    capabilities = new { canDownload = true }
+                }).ToArray();
+
+                return Results.Json(new { nextPageToken = (string?)null, files });
+            }
+
+            return Results.Json(new { nextPageToken = (string?)null, files = Array.Empty<object>() });
+        });
         app.MapGet("/fixtures/images/corrupted.jpg", () => Results.Bytes(CorruptedJpegBytes, "image/jpeg"));
         app.MapGet("/fixtures/images/unsupported.gif", () => Results.Bytes(UnsupportedGifBytes, "image/gif"));
         app.MapGet("/fixtures/images/unsupported.bmp", () => Results.Bytes(UnsupportedBmpBytes, "image/bmp"));
@@ -317,6 +461,8 @@ public sealed class MockSupplierServer : IAsyncDisposable
     private async Task GenerateFixtureBytesAsync()
     {
         ValidJpegBytes = await CreateImageBytesAsync(640, 400, "jpeg");
+        ValidLargeJpegBytes = await CreateImageBytesAsync(1280, 800, "jpeg");
+        ValidMediumPngBytes = await CreateImageBytesAsync(800, 500, "png");
         ValidPngBytes = await CreateImageBytesAsync(640, 400, "png");
         ValidWebPBytes = await CreateImageBytesAsync(640, 400, "webp");
         CorruptedJpegBytes = ValidJpegBytes[..(ValidJpegBytes.Length / 2)];

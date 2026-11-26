@@ -37,7 +37,10 @@ public sealed class VehicleService : IVehicleService
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        IngestedImage ingested = await _ingestionService.IngestAsync(request.ImageUrl, cancellationToken);
+        IReadOnlyList<string> sourceUrls = request.GetNormalizedSourceUrls();
+        MultiImageIngestionResult ingestionResult = await _ingestionService.IngestMultipleAsync(
+            sourceUrls,
+            cancellationToken);
 
         DateTime utcNow = DateTime.UtcNow;
         var vehicle = new Vehicle
@@ -51,9 +54,13 @@ public sealed class VehicleService : IVehicleService
             UpdatedAt = utcNow
         };
 
-        var vehicleImage = CreateVehicleImage(vehicle, ingested, utcNow);
-
-        vehicle.Image = vehicleImage;
+        var createdImageEntities = new List<VehicleImageEntity>(ingestionResult.Succeeded.Count);
+        foreach (IngestedImage ingested in ingestionResult.Succeeded)
+        {
+            VehicleImageEntity entity = CreateVehicleImage(vehicle, ingested, utcNow);
+            vehicle.Images.Add(entity);
+            createdImageEntities.Add(entity);
+        }
 
         try
         {
@@ -62,28 +69,142 @@ public sealed class VehicleService : IVehicleService
         }
         catch (OperationCanceledException)
         {
-            await CompensateFileDeleteAsync(ingested.StorageKey);
+            await CompensateFilesDeleteAsync(ingestionResult.Succeeded.Select(i => i.StorageKey));
             throw;
         }
         catch (Exception ex)
         {
             _logger.LogError(
                 ex,
-                "Database persistence failed while creating vehicle. Executing compensating delete for storage key {StorageKey}.",
-                ingested.StorageKey);
+                "Database persistence failed while creating vehicle. Executing compensating delete for {Count} storage key(s).",
+                ingestionResult.Succeeded.Count);
 
-            await CompensateFileDeleteAsync(ingested.StorageKey);
+            await CompensateFilesDeleteAsync(ingestionResult.Succeeded.Select(i => i.StorageKey));
 
             throw ImageIngestionException.DatabasePersistenceFailed(
-                "Failed to save the vehicle and image record to the database.",
+                "Failed to save the vehicle and image record(s) to the database.",
                 ex);
         }
 
+        List<VehicleImageItemResponse> orderedImages = OrderImagesByResolution(createdImageEntities)
+            .Select(MapImageItem)
+            .ToList();
+        VehicleImageItemResponse primary = orderedImages[0];
+
         return new ImageSubmissionResponse(
             VehicleId: vehicle.Id,
-            ImageId: vehicleImage.Id,
-            Status: vehicleImage.Status.ToString(),
-            ImageUrl: BuildInternalImageUrl(vehicleImage.Id));
+            ImageId: primary.Id,
+            Status: primary.Status,
+            ImageUrl: primary.ImageUrl,
+            SubmittedSourceCount: ingestionResult.SubmittedSourceCount,
+            TotalDiscovered: ingestionResult.TotalDiscovered,
+            SuccessfulCount: ingestionResult.Succeeded.Count,
+            FailedCount: ingestionResult.Failed.Count,
+            SkippedCount: ingestionResult.Skipped.Count,
+            Images: orderedImages,
+            Failures: MapOutcomes(ingestionResult.Failed),
+            Skipped: MapOutcomes(ingestionResult.Skipped));
+    }
+
+    public async Task<AddVehicleImagesResponse> AddImagesAsync(
+        Guid vehicleId,
+        AddVehicleImagesRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        bool exists = await _dbContext.Vehicles
+            .AsNoTracking()
+            .AnyAsync(v => v.Id == vehicleId, cancellationToken);
+
+        if (!exists)
+        {
+            throw ResourceNotFoundException.Vehicle(vehicleId);
+        }
+
+        IReadOnlyList<string> sourceUrls = request.GetNormalizedSourceUrls();
+        MultiImageIngestionResult ingestionResult = await _ingestionService.IngestMultipleAsync(
+            sourceUrls,
+            cancellationToken);
+
+        var addedEntities = new List<VehicleImageEntity>(ingestionResult.Succeeded.Count);
+        Vehicle? updatedVehicle = null;
+        bool commitAttempted = false;
+
+        try
+        {
+            await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+
+            var vehicle = await _dbContext.Vehicles
+                .Include(v => v.Images)
+                .FirstOrDefaultAsync(v => v.Id == vehicleId, cancellationToken);
+
+            if (vehicle is null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                await CompensateFilesDeleteAsync(ingestionResult.Succeeded.Select(i => i.StorageKey));
+                throw ResourceNotFoundException.Vehicle(vehicleId);
+            }
+
+            DateTime utcNow = DateTime.UtcNow;
+            vehicle.UpdatedAt = utcNow;
+
+            foreach (IngestedImage ingested in ingestionResult.Succeeded)
+            {
+                VehicleImageEntity entity = CreateVehicleImage(vehicle, ingested, utcNow);
+                _dbContext.VehicleImages.Add(entity);
+                addedEntities.Add(entity);
+            }
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            commitAttempted = true;
+            await transaction.CommitAsync(cancellationToken);
+            updatedVehicle = vehicle;
+        }
+        catch (ResourceNotFoundException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            if (!commitAttempted)
+            {
+                await CompensateFilesDeleteAsync(ingestionResult.Succeeded.Select(i => i.StorageKey));
+            }
+
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Database persistence failed while adding images to VehicleId={VehicleId}.",
+                vehicleId);
+
+            if (!commitAttempted)
+            {
+                await CompensateFilesDeleteAsync(ingestionResult.Succeeded.Select(i => i.StorageKey));
+            }
+
+            throw ImageIngestionException.DatabasePersistenceFailed(
+                "Failed to save the added vehicle image(s) to the database.",
+                ex);
+        }
+
+        List<VehicleImageItemResponse> addedItems = OrderImagesByResolution(addedEntities)
+            .Select(MapImageItem)
+            .ToList();
+
+        return new AddVehicleImagesResponse(
+            Vehicle: MapToResponse(updatedVehicle),
+            SubmittedSourceCount: ingestionResult.SubmittedSourceCount,
+            TotalDiscovered: ingestionResult.TotalDiscovered,
+            SuccessfulCount: ingestionResult.Succeeded.Count,
+            FailedCount: ingestionResult.Failed.Count,
+            SkippedCount: ingestionResult.Skipped.Count,
+            AddedImages: addedItems,
+            Failures: MapOutcomes(ingestionResult.Failed),
+            Skipped: MapOutcomes(ingestionResult.Skipped));
     }
 
     public async Task<ImageSubmissionResponse> ReplaceImageAsync(
@@ -93,32 +214,31 @@ public sealed class VehicleService : IVehicleService
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        // 1. Look up the vehicle and its current image; 404 if absent before any network activity
-        var initialSnapshot = await _dbContext.Vehicles
+        var snapshot = await _dbContext.Vehicles
             .AsNoTracking()
-            .Include(v => v.Image)
+            .Include(v => v.Images)
             .FirstOrDefaultAsync(v => v.Id == vehicleId, cancellationToken);
 
-        if (initialSnapshot is null)
+        if (snapshot is null)
         {
             throw ResourceNotFoundException.Vehicle(vehicleId);
         }
 
-        Guid? previousImageId = initialSnapshot.Image?.Id;
-        string? previousStorageKey = initialSnapshot.Image?.StorageKey;
+        VehicleImageEntity? primaryImage = OrderImagesByResolution(snapshot.Images).FirstOrDefault();
+        if (primaryImage is not null)
+        {
+            return await ReplaceImageAsync(vehicleId, primaryImage.Id, request, cancellationToken);
+        }
 
-        // 2, 3, 4. Retrieve, validate, and save the new image under a new unique storage key.
-        // If any step here fails, the existing database row and file remain untouched.
+        // Fallback when vehicle currently has 0 images: ingest and add one image
         IngestedImage ingested = await _ingestionService.IngestAsync(request.ImageUrl, cancellationToken);
-
-        // 5, 6, 8. Update the database reference in a transaction, conditional on the prior ImageId.
         bool commitAttempted = false;
         try
         {
             await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
 
             var vehicle = await _dbContext.Vehicles
-                .Include(v => v.Image)
+                .Include(v => v.Images)
                 .FirstOrDefaultAsync(v => v.Id == vehicleId, cancellationToken);
 
             if (vehicle is null)
@@ -128,19 +248,114 @@ public sealed class VehicleService : IVehicleService
                 throw ResourceNotFoundException.Vehicle(vehicleId);
             }
 
-            if (vehicle.Image?.Id != previousImageId)
+            if (vehicle.Images.Count > 0)
             {
                 await transaction.RollbackAsync(CancellationToken.None);
                 await CompensateFileDeleteAsync(ingested.StorageKey);
                 throw new ConcurrentUpdateException();
             }
 
-            if (vehicle.Image is not null)
+            DateTime utcNow = DateTime.UtcNow;
+            var newImage = CreateVehicleImage(vehicle, ingested, utcNow);
+            vehicle.UpdatedAt = utcNow;
+            _dbContext.VehicleImages.Add(newImage);
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            commitAttempted = true;
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (ResourceNotFoundException)
+        {
+            throw;
+        }
+        catch (ConcurrentUpdateException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            if (!commitAttempted)
             {
-                _dbContext.VehicleImages.Remove(vehicle.Image);
-                // Flush removal so the unique index on VehicleId allows inserting the new VehicleImage row
-                await _dbContext.SaveChangesAsync(cancellationToken);
+                await CompensateFileDeleteAsync(ingested.StorageKey);
             }
+
+            throw;
+        }
+        catch (Exception ex)
+        {
+            if (!commitAttempted)
+            {
+                await CompensateFileDeleteAsync(ingested.StorageKey);
+            }
+
+            throw ImageIngestionException.DatabasePersistenceFailed(
+                "Failed to update the vehicle image reference in the database.",
+                ex);
+        }
+
+        return new ImageSubmissionResponse(
+            VehicleId: vehicleId,
+            ImageId: ingested.ImageId,
+            Status: ImageStatus.Completed.ToString(),
+            ImageUrl: BuildInternalImageUrl(ingested.ImageId));
+    }
+
+    public async Task<ImageSubmissionResponse> ReplaceImageAsync(
+        Guid vehicleId,
+        Guid imageId,
+        ReplaceVehicleImageRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        // 1. Verify vehicle and target image exist before any network activity
+        var initialSnapshot = await _dbContext.Vehicles
+            .AsNoTracking()
+            .Include(v => v.Images)
+            .FirstOrDefaultAsync(v => v.Id == vehicleId, cancellationToken);
+
+        if (initialSnapshot is null)
+        {
+            throw ResourceNotFoundException.Vehicle(vehicleId);
+        }
+
+        VehicleImageEntity? targetSnapshot = initialSnapshot.Images.FirstOrDefault(i => i.Id == imageId);
+        if (targetSnapshot is null)
+        {
+            throw ResourceNotFoundException.Image(imageId);
+        }
+
+        string previousStorageKey = targetSnapshot.StorageKey;
+
+        // 2, 3. Retrieve, validate, and store the new image under a new unique storage key.
+        IngestedImage ingested = await _ingestionService.IngestAsync(request.ImageUrl, cancellationToken);
+
+        // 4, 5. Update the database reference in a transaction.
+        bool commitAttempted = false;
+        try
+        {
+            await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+
+            var vehicle = await _dbContext.Vehicles
+                .Include(v => v.Images)
+                .FirstOrDefaultAsync(v => v.Id == vehicleId, cancellationToken);
+
+            if (vehicle is null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                await CompensateFileDeleteAsync(ingested.StorageKey);
+                throw ResourceNotFoundException.Vehicle(vehicleId);
+            }
+
+            VehicleImageEntity? currentTarget = vehicle.Images.FirstOrDefault(i => i.Id == imageId);
+            if (currentTarget is null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                await CompensateFileDeleteAsync(ingested.StorageKey);
+                throw new ConcurrentUpdateException();
+            }
+
+            _dbContext.VehicleImages.Remove(currentTarget);
 
             DateTime utcNow = DateTime.UtcNow;
             var newImage = CreateVehicleImage(vehicle, ingested, utcNow);
@@ -171,7 +386,7 @@ public sealed class VehicleService : IVehicleService
         }
         catch (DbUpdateConcurrencyException ex)
         {
-            _logger.LogWarning(ex, "Concurrent update detected while replacing image for VehicleId={VehicleId}", vehicleId);
+            _logger.LogWarning(ex, "Concurrent update detected while replacing ImageId={ImageId} for VehicleId={VehicleId}", imageId, vehicleId);
             if (!commitAttempted)
             {
                 await CompensateFileDeleteAsync(ingested.StorageKey);
@@ -183,8 +398,9 @@ public sealed class VehicleService : IVehicleService
         {
             _logger.LogError(
                 ex,
-                "Database persistence failed during image replacement for VehicleId={VehicleId}. New storage key {NewStorageKey} is retained because commit outcome may be uncertain.",
+                "Database persistence failed during image replacement for VehicleId={VehicleId}, ImageId={ImageId}. New storage key {NewStorageKey} may be retained if commit outcome is uncertain.",
                 vehicleId,
+                imageId,
                 ingested.StorageKey);
 
             if (!commitAttempted)
@@ -197,7 +413,7 @@ public sealed class VehicleService : IVehicleService
                 ex);
         }
 
-        // 7. Only after a successful commit, delete the old file.
+        // 6. Delete old physical file only after DB commit succeeds
         if (!string.IsNullOrWhiteSpace(previousStorageKey) &&
             !string.Equals(previousStorageKey, ingested.StorageKey, StringComparison.Ordinal))
         {
@@ -209,8 +425,9 @@ public sealed class VehicleService : IVehicleService
             {
                 _logger.LogError(
                     ex,
-                    "Orphaned file warning: failed to delete superseded storage key {OldStorageKey} after replacing image for VehicleId={VehicleId}.",
+                    "Orphaned file warning: failed to delete superseded storage key {OldStorageKey} after replacing ImageId={ImageId} for VehicleId={VehicleId}.",
                     previousStorageKey,
+                    imageId,
                     vehicleId);
             }
         }
@@ -220,6 +437,76 @@ public sealed class VehicleService : IVehicleService
             ImageId: ingested.ImageId,
             Status: ImageStatus.Completed.ToString(),
             ImageUrl: BuildInternalImageUrl(ingested.ImageId));
+    }
+
+    public async Task<VehicleResponse> DeleteImageAsync(
+        Guid vehicleId,
+        Guid imageId,
+        CancellationToken cancellationToken = default)
+    {
+        var vehicle = await _dbContext.Vehicles
+            .Include(v => v.Images)
+            .FirstOrDefaultAsync(v => v.Id == vehicleId, cancellationToken);
+
+        if (vehicle is null)
+        {
+            throw ResourceNotFoundException.Vehicle(vehicleId);
+        }
+
+        VehicleImageEntity? target = vehicle.Images.FirstOrDefault(i => i.Id == imageId);
+        if (target is null)
+        {
+            throw ResourceNotFoundException.Image(imageId);
+        }
+
+        string storageKeyToDelete = target.StorageKey;
+
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            _dbContext.VehicleImages.Remove(target);
+            vehicle.Images.Remove(target);
+            vehicle.UpdatedAt = DateTime.UtcNow;
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            _logger.LogWarning(ex, "Concurrent update detected while deleting ImageId={ImageId} for VehicleId={VehicleId}", imageId, vehicleId);
+            throw new ConcurrentUpdateException();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Database persistence failed while deleting ImageId={ImageId} for VehicleId={VehicleId}.", imageId, vehicleId);
+            throw ImageIngestionException.DatabasePersistenceFailed(
+                "Failed to delete the vehicle image record from the database.",
+                ex);
+        }
+
+        // Delete physical file only after DB commit succeeds
+        if (!string.IsNullOrWhiteSpace(storageKeyToDelete))
+        {
+            try
+            {
+                await _imageStorage.DeleteAsync(storageKeyToDelete, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Orphaned file warning: failed to delete storage key {StorageKey} after deleting ImageId={ImageId} for VehicleId={VehicleId}.",
+                    storageKeyToDelete,
+                    imageId,
+                    vehicleId);
+            }
+        }
+
+        return MapToResponse(vehicle);
     }
 
     public async Task<PagedResponse<VehicleResponse>> ListAsync(
@@ -232,7 +519,7 @@ public sealed class VehicleService : IVehicleService
 
         var query = _dbContext.Vehicles
             .AsNoTracking()
-            .Include(v => v.Image);
+            .Include(v => v.Images);
 
         int totalCount = await query.CountAsync(cancellationToken);
 
@@ -258,7 +545,7 @@ public sealed class VehicleService : IVehicleService
     {
         var vehicle = await _dbContext.Vehicles
             .AsNoTracking()
-            .Include(v => v.Image)
+            .Include(v => v.Images)
             .FirstOrDefaultAsync(v => v.Id == id, cancellationToken);
 
         if (vehicle is null)
@@ -270,6 +557,14 @@ public sealed class VehicleService : IVehicleService
     }
 
     public static string BuildInternalImageUrl(Guid imageId) => $"/api/images/{imageId}";
+
+    private static IEnumerable<VehicleImageEntity> OrderImagesByResolution(IEnumerable<VehicleImageEntity> images) =>
+        images
+            .OrderByDescending(i => i.TotalPixels > 0 ? i.TotalPixels : (long)i.Width * i.Height)
+            .ThenByDescending(i => i.Width)
+            .ThenByDescending(i => i.Height)
+            .ThenBy(i => i.CreatedAt)
+            .ThenBy(i => i.Id);
 
     private static VehicleImageEntity CreateVehicleImage(
         Vehicle vehicle,
@@ -287,6 +582,8 @@ public sealed class VehicleService : IVehicleService
             FileSize = ingested.FileSize,
             Width = ingested.Width,
             Height = ingested.Height,
+            TotalPixels = ingested.TotalPixels > 0 ? ingested.TotalPixels : (long)ingested.Width * ingested.Height,
+            OriginalFileName = ingested.OriginalFileName,
             Format = ingested.Format,
             RetrievalStrategy = ingested.RetrievalStrategy,
             Status = ImageStatus.Completed,
@@ -298,26 +595,64 @@ public sealed class VehicleService : IVehicleService
         };
     }
 
+    private static VehicleImageItemResponse MapImageItem(VehicleImageEntity image) =>
+        new(
+            Id: image.Id,
+            ImageUrl: BuildInternalImageUrl(image.Id),
+            Status: image.Status.ToString(),
+            ContentType: image.ContentType,
+            OriginalFileName: image.OriginalFileName,
+            FileSize: image.FileSize,
+            Width: image.Width,
+            Height: image.Height,
+            TotalPixels: image.TotalPixels > 0 ? image.TotalPixels : (long)image.Width * image.Height,
+            Format: image.Format,
+            RetrievalStrategy: image.RetrievalStrategy,
+            CreatedAt: image.CreatedAt,
+            UpdatedAt: image.UpdatedAt);
+
+    private static IReadOnlyList<ImageIngestionFailureItem> MapOutcomes(IReadOnlyList<IngestionItemOutcome> outcomes) =>
+        outcomes.Select(o => new ImageIngestionFailureItem(
+            SourceUrl: o.SourceUrl,
+            OriginalFileName: o.OriginalFileName,
+            ErrorCode: o.ErrorCode,
+            ErrorMessage: o.ErrorMessage,
+            SkippedDueToLimit: o.SkippedDueToLimit)).ToList();
+
     private static VehicleResponse MapToResponse(Vehicle vehicle)
     {
-        var image = vehicle.Image;
+        List<VehicleImageItemResponse> orderedImages = OrderImagesByResolution(vehicle.Images)
+            .Select(MapImageItem)
+            .ToList();
+
+        VehicleImageItemResponse? primary = orderedImages.FirstOrDefault();
+
         return new VehicleResponse(
             Id: vehicle.Id,
             Make: vehicle.Make,
             Model: vehicle.Model,
             Variant: vehicle.Variant,
             Year: vehicle.Year,
-            ImageId: image?.Id,
-            ImageUrl: image is not null ? BuildInternalImageUrl(image.Id) : null,
-            ImageStatus: image?.Status.ToString() ?? ImageStatus.Failed.ToString(),
-            ContentType: image?.ContentType,
-            FileSize: image?.FileSize,
-            Width: image?.Width,
-            Height: image?.Height,
-            Format: image?.Format,
-            RetrievalStrategy: image?.RetrievalStrategy,
+            ImageId: primary?.Id,
+            ImageUrl: primary?.ImageUrl,
+            ImageStatus: primary?.Status ?? "Empty",
+            ContentType: primary?.ContentType,
+            FileSize: primary?.FileSize,
+            Width: primary?.Width,
+            Height: primary?.Height,
+            Format: primary?.Format,
+            RetrievalStrategy: primary?.RetrievalStrategy,
             CreatedAt: vehicle.CreatedAt,
-            UpdatedAt: vehicle.UpdatedAt);
+            UpdatedAt: vehicle.UpdatedAt,
+            Images: orderedImages);
+    }
+
+    private async Task CompensateFilesDeleteAsync(IEnumerable<string> storageKeys)
+    {
+        foreach (string key in storageKeys)
+        {
+            await CompensateFileDeleteAsync(key);
+        }
     }
 
     private async Task CompensateFileDeleteAsync(string storageKey)

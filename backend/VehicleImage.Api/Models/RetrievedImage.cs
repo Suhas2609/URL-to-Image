@@ -8,6 +8,7 @@ public sealed class RetrievedImage : IDisposable, IAsyncDisposable
     public required Uri FinalSourceUrl { get; init; }
     public required long FileSize { get; init; }
     public required string Strategy { get; init; }
+    public string? OriginalFileName { get; init; }
 
     public void Dispose()
     {

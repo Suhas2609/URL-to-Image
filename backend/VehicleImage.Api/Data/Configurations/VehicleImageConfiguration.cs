@@ -13,14 +13,14 @@ public class VehicleImageConfiguration : IEntityTypeConfiguration<VehicleImageEn
             t.HasCheckConstraint("CK_VehicleImages_FileSize", "[FileSize] > 0");
             t.HasCheckConstraint("CK_VehicleImages_Width", "[Width] > 0");
             t.HasCheckConstraint("CK_VehicleImages_Height", "[Height] > 0");
+            t.HasCheckConstraint("CK_VehicleImages_TotalPixels", "[TotalPixels] > 0");
         });
 
         builder.HasKey(image => image.Id);
         builder.Property(image => image.Id)
             .ValueGeneratedNever();
 
-        builder.HasIndex(image => image.VehicleId)
-            .IsUnique();
+        builder.HasIndex(image => image.VehicleId);
 
         builder.HasIndex(image => image.StorageKey)
             .IsUnique();
@@ -70,6 +70,13 @@ public class VehicleImageConfiguration : IEntityTypeConfiguration<VehicleImageEn
 
         builder.Property(image => image.Height)
             .IsRequired();
+
+        builder.Property(image => image.TotalPixels)
+            .IsRequired();
+
+        builder.Property(image => image.OriginalFileName)
+            .IsRequired(false)
+            .HasMaxLength(255);
 
         builder.Property(image => image.CreatedAt)
             .IsRequired()

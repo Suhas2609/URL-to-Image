@@ -29,4 +29,10 @@ public sealed class RetrievalOptions
 
     [Range(5, 600)]
     public int PooledConnectionLifetimeSeconds { get; set; } = 60;
+
+    [Range(1, 50)]
+    public int MaxImagesPerRequest { get; set; } = 10;
+
+    [Range(1, 50)]
+    public int MaxSourceUrlsPerRequest { get; set; } = 10;
 }

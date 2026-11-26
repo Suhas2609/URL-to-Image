@@ -111,7 +111,7 @@ export default function DashboardPage() {
           <div className="vehicle-grid">
             {vehicles.map((vehicle) => (
               <VehicleCard
-                key={`${vehicle.id}-${vehicle.imageId}`}
+                key={vehicle.id}
                 vehicle={vehicle}
                 onUpdated={() => fetchCatalog(page)}
               />
