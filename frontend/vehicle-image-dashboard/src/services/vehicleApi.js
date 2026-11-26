@@ -16,7 +16,12 @@ export class ApiError extends Error {
 
 async function parseResponse(response) {
   if (response.ok) {
-    return response.json();
+    if (response.status === 204) {
+      return null;
+    }
+
+    const text = await response.text();
+    return text ? JSON.parse(text) : null;
   }
 
   let errorPayload = null;
@@ -137,6 +142,13 @@ export async function deleteVehicleImage(vehicleId, imageId) {
       headers: { Accept: 'application/json' }
     }
   );
+}
+
+export async function deleteVehicle(vehicleId) {
+  return request(`${API_BASE}/api/vehicles/${encodeURIComponent(vehicleId)}`, {
+    method: 'DELETE',
+    headers: { Accept: 'application/json' }
+  });
 }
 
 export async function importVehiclesCsv(file) {

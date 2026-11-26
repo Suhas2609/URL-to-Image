@@ -83,6 +83,18 @@ public sealed class VehiclesController : ControllerBase
         return Ok(vehicle);
     }
 
+    [HttpDelete("{vehicleId:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> DeleteVehicle(
+        Guid vehicleId,
+        CancellationToken cancellationToken)
+    {
+        await _vehicleService.DeleteVehicleAsync(vehicleId, cancellationToken);
+        return NoContent();
+    }
+
     [HttpPost("{vehicleId:guid}/images")]
     [ProducesResponseType(typeof(AddVehicleImagesResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]

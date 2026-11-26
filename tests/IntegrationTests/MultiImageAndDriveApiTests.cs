@@ -416,4 +416,43 @@ public class MultiImageAndDriveApiTests : IAsyncLifetime
             }
         }
     }
+
+    [Fact]
+    public async Task DeleteVehicle_WithMultipleImages_DeletesVehicleAllImagesAndPhysicalFiles()
+    {
+        var createResp = await _client.PostAsJsonAsync("/api/vehicles", new CreateVehicleRequest
+        {
+            Make = "Lucid",
+            Model = "Gravity",
+            Year = 2026,
+            ImageUrls =
+            [
+                _supplier.Url("/fixtures/images/large-car.jpg"),
+                _supplier.Url("/fixtures/images/valid-car.png")
+            ]
+        });
+        Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
+        var created = (await createResp.Content.ReadFromJsonAsync<ImageSubmissionResponse>())!;
+        var vehicle = (await _client.GetFromJsonAsync<VehicleResponse>($"/api/vehicles/{created.VehicleId}"))!;
+        Assert.Equal(2, vehicle.Images!.Count);
+        Assert.Equal(2, Directory.GetFiles(_factory.TempStorageRoot, "*", SearchOption.AllDirectories).Length);
+
+        var deleteResp = await _client.DeleteAsync($"/api/vehicles/{created.VehicleId}");
+        Assert.Equal(HttpStatusCode.NoContent, deleteResp.StatusCode);
+
+        // Vehicle and all images now return 404, and all physical files are deleted
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync($"/api/vehicles/{created.VehicleId}")).StatusCode);
+        foreach (var img in vehicle.Images)
+        {
+            Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync(img.ImageUrl)).StatusCode);
+        }
+        Assert.Empty(Directory.GetFiles(_factory.TempStorageRoot, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task DeleteVehicle_UnknownVehicle_Returns404()
+    {
+        var resp = await _client.DeleteAsync($"/api/vehicles/{Guid.NewGuid()}");
+        Assert.Equal(HttpStatusCode.NotFound, resp.StatusCode);
+    }
 }

@@ -509,6 +509,70 @@ public sealed class VehicleService : IVehicleService
         return MapToResponse(vehicle);
     }
 
+    public async Task DeleteVehicleAsync(
+        Guid vehicleId,
+        CancellationToken cancellationToken = default)
+    {
+        var vehicle = await _dbContext.Vehicles
+            .Include(v => v.Images)
+            .FirstOrDefaultAsync(v => v.Id == vehicleId, cancellationToken);
+
+        if (vehicle is null)
+        {
+            throw ResourceNotFoundException.Vehicle(vehicleId);
+        }
+
+        List<string> storageKeysToDelete = vehicle.Images
+            .Select(i => i.StorageKey)
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .ToList();
+
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            if (vehicle.Images.Count > 0)
+            {
+                _dbContext.VehicleImages.RemoveRange(vehicle.Images);
+            }
+
+            _dbContext.Vehicles.Remove(vehicle);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            _logger.LogWarning(ex, "Concurrent update detected while deleting VehicleId={VehicleId}", vehicleId);
+            throw new ConcurrentUpdateException();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Database persistence failed while deleting VehicleId={VehicleId}.", vehicleId);
+            throw ImageIngestionException.DatabasePersistenceFailed(
+                "Failed to delete the vehicle record from the database.",
+                ex);
+        }
+
+        foreach (string storageKey in storageKeysToDelete)
+        {
+            try
+            {
+                await _imageStorage.DeleteAsync(storageKey, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Orphaned file alert: failed to delete storage key {StorageKey} after deleting VehicleId={VehicleId}.",
+                    storageKey,
+                    vehicleId);
+            }
+        }
+    }
+
     public async Task<PagedResponse<VehicleResponse>> ListAsync(
         int page = 1,
         int pageSize = 20,

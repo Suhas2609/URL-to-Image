@@ -3,7 +3,7 @@ import StatusBadge from './StatusBadge';
 import ImagePlaceholder from './ImagePlaceholder';
 import ImageReplaceForm from './ImageReplaceForm';
 import ImageAddForm from './ImageAddForm';
-import { deleteVehicleImage, getVehicle, resolveInternalImageUrl } from '../services/vehicleApi';
+import { deleteVehicle, deleteVehicleImage, getVehicle, resolveInternalImageUrl } from '../services/vehicleApi';
 
 function formatBytes(bytes) {
   if (!bytes || bytes <= 0) return null;
@@ -49,6 +49,8 @@ export default function VehicleCard({ vehicle, onUpdated }) {
   const [showAddForm, setShowAddForm] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [confirmDeleteVehicle, setConfirmDeleteVehicle] = useState(false);
+  const [deletingVehicle, setDeletingVehicle] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [details, setDetails] = useState(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
@@ -125,6 +127,25 @@ export default function VehicleCard({ vehicle, onUpdated }) {
       });
     } finally {
       setDeleting(false);
+    }
+  }
+
+  async function handleConfirmDeleteVehicle() {
+    if (deletingVehicle) return;
+    setDeletingVehicle(true);
+    setActionBanner(null);
+
+    try {
+      await deleteVehicle(vehicle.id);
+      if (onUpdated) {
+        onUpdated();
+      }
+    } catch (err) {
+      setActionBanner({
+        type: 'error',
+        text: err.detail || err.message || 'Unable to delete the vehicle.'
+      });
+      setDeletingVehicle(false);
     }
   }
 
@@ -300,16 +321,60 @@ export default function VehicleCard({ vehicle, onUpdated }) {
                 className="btn-secondary btn-danger-outline"
                 onClick={() => {
                   setConfirmDelete((prev) => !prev);
+                  setConfirmDeleteVehicle(false);
                   setShowReplaceForm(false);
                   setShowAddForm(false);
                 }}
-                disabled={deleting}
+                disabled={deleting || deletingVehicle}
               >
                 Delete Image
               </button>
             </>
           )}
+
+          <button
+            id={`delete-vehicle-${vehicle.id}`}
+            type="button"
+            className="btn-secondary btn-danger-outline"
+            onClick={() => {
+              setConfirmDeleteVehicle((prev) => !prev);
+              setConfirmDelete(false);
+              setShowReplaceForm(false);
+              setShowAddForm(false);
+            }}
+            disabled={deleting || deletingVehicle}
+          >
+            Delete Vehicle
+          </button>
         </div>
+
+        {confirmDeleteVehicle && (
+          <div className="replace-drawer delete-confirm-drawer" role="alert">
+            <p className="feedback-detail">
+              Delete this entire vehicle ({vehicle.year} {vehicle.make} {vehicle.model}) and all {images.length} stored image{images.length === 1 ? '' : 's'}?
+            </p>
+            <div className="replace-actions">
+              <button
+                id={`confirm-delete-vehicle-${vehicle.id}`}
+                type="button"
+                className="btn-danger"
+                onClick={handleConfirmDeleteVehicle}
+                disabled={deletingVehicle}
+              >
+                {deletingVehicle ? 'Deleting Vehicle...' : 'Confirm Delete Vehicle'}
+              </button>
+              <button
+                id={`cancel-delete-vehicle-${vehicle.id}`}
+                type="button"
+                className="btn-secondary"
+                onClick={() => setConfirmDeleteVehicle(false)}
+                disabled={deletingVehicle}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
 
         {confirmDelete && currentImage && (
           <div className="replace-drawer delete-confirm-drawer" role="alert">
