@@ -23,11 +23,11 @@ const DEMO_PRESETS = [
   {
     id: 'preset-vehicle-d',
     label: 'Vehicle D: Google Drive Link',
-    make: 'Honda',
-    model: 'Civic',
+    make: 'Audi',
+    model: 'Q8',
     variant: 'Public Drive Image',
     year: 2026,
-    imageUrl: 'https://drive.google.com/file/d/1Y7xhUt-X-Frjt-gHtPXt7BEQL5101O7e/view?usp=sharing'
+    imageUrl: 'https://drive.google.com/file/d/1vVmSij8_uucil8aB3UlqFkdu_FZrp-S0/view?usp=drive_link'
   },
   {
     id: 'preset-vehicle-c',
@@ -245,9 +245,8 @@ export default function VehicleForm({ onVehicleCreated }) {
       {feedback && (
         <div
           id="ingestion-feedback-banner"
-          className={`feedback-banner ${
-            feedback.type === 'error' ? 'feedback-banner-error' : 'feedback-banner-success'
-          }`}
+          className={`feedback-banner ${feedback.type === 'error' ? 'feedback-banner-error' : 'feedback-banner-success'
+            }`}
           role="alert"
           aria-live="polite"
         >

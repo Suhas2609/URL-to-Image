@@ -104,10 +104,26 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
                 });
             }
 
+            // Remove existing DbContext registrations to ensure test-isolated SQLite is used
+            var dbContextDescriptors = services.Where(d =>
+                d.ServiceType == typeof(DbContextOptions<ApplicationDbContext>) ||
+                d.ServiceType == typeof(DbContextOptions<SqliteApplicationDbContext>) ||
+                d.ServiceType == typeof(DbContextOptions) ||
+                d.ServiceType == typeof(ApplicationDbContext) ||
+                d.ServiceType == typeof(SqliteApplicationDbContext)).ToList();
+            foreach (var descriptor in dbContextDescriptors)
+            {
+                services.Remove(descriptor);
+            }
+
+            services.AddDbContext<SqliteApplicationDbContext>(options =>
+                options.UseSqlite($"Data Source={TempSqliteDbPath}"));
+            services.AddScoped<ApplicationDbContext>(sp => sp.GetRequiredService<SqliteApplicationDbContext>());
+
             _serviceOverrides?.Invoke(services);
 
             using var scope = services.BuildServiceProvider().CreateScope();
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var db = scope.ServiceProvider.GetRequiredService<SqliteApplicationDbContext>();
             db.Database.EnsureCreated();
         });
     }
