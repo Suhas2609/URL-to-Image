@@ -1,0 +1,14 @@
+pyproject.toml
+app/__init__.py
+app/describer.py
+app/llm.py
+app/main.py
+app/mapper.py
+app/schemas.py
+tests/test_generate_descriptions.py
+tests/test_map_columns.py
+vehicle_image_ai_worker.egg-info/PKG-INFO
+vehicle_image_ai_worker.egg-info/SOURCES.txt
+vehicle_image_ai_worker.egg-info/dependency_links.txt
+vehicle_image_ai_worker.egg-info/requires.txt
+vehicle_image_ai_worker.egg-info/top_level.txt

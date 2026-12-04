@@ -147,19 +147,7 @@ builder.Services.AddHttpClient(DirectImageRetriever.HttpClientName, client =>
 {
     client.Timeout = Timeout.InfiniteTimeSpan; // Enforced per-request by DirectImageRetriever
 })
-.ConfigurePrimaryHttpMessageHandler(sp =>
-{
-    var retrievalOptions = sp.GetRequiredService<IOptions<RetrievalOptions>>().Value;
-    return new System.Net.Http.SocketsHttpHandler
-    {
-        AllowAutoRedirect = false,
-        UseCookies = false,
-        AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate | System.Net.DecompressionMethods.Brotli,
-        ConnectTimeout = TimeSpan.FromSeconds(retrievalOptions.ConnectTimeoutSeconds),
-        PooledConnectionLifetime = TimeSpan.FromSeconds(retrievalOptions.PooledConnectionLifetimeSeconds),
-        MaxResponseHeadersLength = 64
-    };
-});
+.ConfigurePrimaryHttpMessageHandler(SsrfGuardHttpHandler.Create);
 
 builder.Services.AddHttpClient(GoogleDriveApiRetriever.HttpClientName, client =>
 {
@@ -183,47 +171,7 @@ builder.Services.AddHttpClient(IngressSourceResolver.SsrfGuardedHttpClientName, 
 {
     client.Timeout = Timeout.InfiniteTimeSpan;
 })
-.ConfigurePrimaryHttpMessageHandler(sp =>
-{
-    var retrievalOptions = sp.GetRequiredService<IOptions<RetrievalOptions>>().Value;
-    return new System.Net.Http.SocketsHttpHandler
-    {
-        AllowAutoRedirect = false,
-        UseCookies = false,
-        AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate | System.Net.DecompressionMethods.Brotli,
-        ConnectTimeout = TimeSpan.FromSeconds(retrievalOptions.ConnectTimeoutSeconds),
-        PooledConnectionLifetime = TimeSpan.FromSeconds(retrievalOptions.PooledConnectionLifetimeSeconds),
-        MaxResponseHeadersLength = 64,
-        ConnectCallback = async (context, cancellationToken) =>
-        {
-            System.Net.IPAddress[] addresses = await System.Net.Dns.GetHostAddressesAsync(
-                context.DnsEndPoint.Host,
-                cancellationToken);
-
-            System.Net.IPAddress? safeIp = addresses.FirstOrDefault(ip => !IngressSourceResolver.IsNonPublicIpAddress(ip));
-            if (safeIp is null)
-            {
-                throw ImageIngestionException.UnsafeDestination(
-                    "Resolved destination IP address is loopback, private, or link-local and is not permitted.");
-            }
-
-            var socket = new System.Net.Sockets.Socket(safeIp.AddressFamily, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp)
-            {
-                NoDelay = true
-            };
-            try
-            {
-                await socket.ConnectAsync(new System.Net.IPEndPoint(safeIp, context.DnsEndPoint.Port), cancellationToken);
-                return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
-            }
-            catch
-            {
-                socket.Dispose();
-                throw;
-            }
-        }
-    };
-});
+.ConfigurePrimaryHttpMessageHandler(SsrfGuardHttpHandler.Create);
 
 // 5. Retrieval and application services
 builder.Services.AddScoped<DirectImageRetriever>();

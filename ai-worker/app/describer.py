@@ -6,31 +6,37 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable
 
 from app.schemas import (
+    BatchGeneratedDescriptions,
     GeneratedDescriptionItem,
     VehicleDescriptionInput,
     VehicleDescriptionOutput,
 )
 
 MIN_EXISTING_PROSE_LENGTH = 40
-DEFAULT_CONCURRENCY_LIMIT = 10
+DEFAULT_CONCURRENCY_LIMIT = 1
+DEFAULT_REQUEST_INTERVAL_SECONDS = 12.0
+BATCH_CHUNK_SIZE = 10
 
-DESCRIPTION_PROMPT = ChatPromptTemplate.from_messages(
+BATCH_DESCRIPTION_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
             "system",
             "You are an automotive inventory copywriter writing clean showroom descriptions.\n"
             "Rules:\n"
-            "1. Write 2 to 4 concise, factual, buyer-ready sentences describing the vehicle.\n"
-            "2. Ground EVERY claim strictly in the provided JSON vehicle specs and metadata.\n"
-            "3. Never invent unstated features, accident history, service records, warranties, or URLs.\n"
-            "4. Omit missing/null fields naturally instead of mentioning missing data.",
+            "1. Return one entry in `items` for EVERY vehicle in the input JSON array, preserving its exact `candidate_id`.\n"
+            "2. For each vehicle, write 2 to 4 concise, factual, buyer-ready sentences.\n"
+            "3. Ground EVERY claim strictly in that vehicle's provided specs and metadata.\n"
+            "4. Never invent unstated features, accident history, service records, warranties, or URLs.\n"
+            "5. Omit missing/null fields naturally instead of mentioning missing data.",
         ),
         (
             "human",
-            "Vehicle Specifications & Metadata:\n{vehicle_spec_json}",
+            "Vehicles JSON Array:\n{vehicles_json}",
         ),
     ]
 )
+
+DESCRIPTION_PROMPT = BATCH_DESCRIPTION_PROMPT
 
 
 def get_description_concurrency_limit() -> int:
@@ -42,14 +48,22 @@ def get_description_concurrency_limit() -> int:
     return max(1, parsed)
 
 
+def get_request_interval_seconds() -> float:
+    raw = os.getenv("DESCRIPTION_REQUEST_INTERVAL_SECONDS", str(DEFAULT_REQUEST_INTERVAL_SECONDS)).strip()
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return DEFAULT_REQUEST_INTERVAL_SECONDS
+
+
 def build_description_chain(llm: Any) -> Runnable:
-    structured_llm = llm.with_structured_output(GeneratedDescriptionItem, method="json_schema")
-    return DESCRIPTION_PROMPT | structured_llm
+    structured_llm = llm.with_structured_output(BatchGeneratedDescriptions, method="function_calling")
+    return BATCH_DESCRIPTION_PROMPT | structured_llm
 
 
 def build_prompt_payload(vehicle: VehicleDescriptionInput) -> Dict[str, Any]:
-    """Explicit allowlist of text specs & metadata; strictly excludes any image URLs."""
     return {
+        "candidate_id": vehicle.candidate_id,
         "make": vehicle.make,
         "model": vehicle.model,
         "variant": vehicle.variant,
@@ -70,44 +84,51 @@ def _should_skip_generation(existing_description: str | None) -> bool:
     return len(existing_description.strip()) >= MIN_EXISTING_PROSE_LENGTH
 
 
-async def _generate_single(
-    vehicle: VehicleDescriptionInput,
+async def _generate_chunk(
+    chunk: List[VehicleDescriptionInput],
     chain: Runnable,
-    semaphore: asyncio.Semaphore,
-) -> VehicleDescriptionOutput:
-    fallback_text = (vehicle.existing_description or "").strip()
-
+) -> Dict[str, VehicleDescriptionOutput]:
+    payload = [build_prompt_payload(v) for v in chunk]
     try:
-        async with semaphore:
-            payload = build_prompt_payload(vehicle)
-            raw = await chain.ainvoke(
-                {"vehicle_spec_json": json.dumps(payload, default=str, ensure_ascii=False)}
-            )
-
-        if isinstance(raw, GeneratedDescriptionItem):
-            generated_text = raw.description.strip()
+        raw = await chain.ainvoke(
+            {"vehicles_json": json.dumps(payload, default=str, ensure_ascii=False)}
+        )
+        if isinstance(raw, BatchGeneratedDescriptions):
+            parsed = raw
         elif isinstance(raw, dict):
-            item = GeneratedDescriptionItem.model_validate(raw)
-            generated_text = item.description.strip()
+            parsed = BatchGeneratedDescriptions.model_validate(raw)
         else:
-            raise TypeError(f"Expected GeneratedDescriptionItem or dict, got {type(raw).__name__}")
+            raise TypeError(f"Expected BatchGeneratedDescriptions or dict, got {type(raw).__name__}")
 
-        if not generated_text:
-            raise ValueError("LLM returned an empty description.")
-
-        return VehicleDescriptionOutput(
-            candidate_id=vehicle.candidate_id,
-            description=generated_text,
-            was_generated=True,
-            error=None,
-        )
+        by_id = {item.candidate_id: item.description.strip() for item in parsed.items if item.description.strip()}
+        results: Dict[str, VehicleDescriptionOutput] = {}
+        for v in chunk:
+            desc = by_id.get(v.candidate_id)
+            if desc:
+                results[v.candidate_id] = VehicleDescriptionOutput(
+                    candidate_id=v.candidate_id,
+                    description=desc,
+                    was_generated=True,
+                    error=None,
+                )
+            else:
+                results[v.candidate_id] = VehicleDescriptionOutput(
+                    candidate_id=v.candidate_id,
+                    description=(v.existing_description or "").strip(),
+                    was_generated=False,
+                    error="LLM omitted description for this vehicle.",
+                )
+        return results
     except Exception as exc:
-        return VehicleDescriptionOutput(
-            candidate_id=vehicle.candidate_id,
-            description=fallback_text,
-            was_generated=False,
-            error=str(exc),
-        )
+        return {
+            v.candidate_id: VehicleDescriptionOutput(
+                candidate_id=v.candidate_id,
+                description=(v.existing_description or "").strip(),
+                was_generated=False,
+                error=str(exc),
+            )
+            for v in chunk
+        }
 
 
 async def generate_descriptions_batch(
@@ -118,37 +139,31 @@ async def generate_descriptions_batch(
     if not vehicles:
         return []
 
-    needs_llm = any(not _should_skip_generation(v.existing_description) for v in vehicles)
-    chain = chain_factory() if needs_llm else None
-    semaphore = asyncio.Semaphore(max(1, concurrency_limit))
+    to_generate = [v for v in vehicles if not _should_skip_generation(v.existing_description)]
+    generated_map: Dict[str, VehicleDescriptionOutput] = {}
 
-    async def _run_item(vehicle: VehicleDescriptionInput) -> VehicleDescriptionOutput:
-        if _should_skip_generation(vehicle.existing_description):
-            return VehicleDescriptionOutput(
-                candidate_id=vehicle.candidate_id,
-                description=(vehicle.existing_description or "").strip(),
-                was_generated=False,
-                error=None,
-            )
-
-        assert chain is not None
-        return await _generate_single(vehicle, chain, semaphore)
-
-    tasks = [_run_item(v) for v in vehicles]
-    raw_results = await asyncio.gather(*tasks, return_exceptions=True)
+    if to_generate:
+        chain = chain_factory()
+        interval = get_request_interval_seconds()
+        chunks = [to_generate[i : i + BATCH_CHUNK_SIZE] for i in range(0, len(to_generate), BATCH_CHUNK_SIZE)]
+        for idx, chunk in enumerate(chunks):
+            if idx > 0 and interval > 0:
+                await asyncio.sleep(interval)
+            chunk_results = await _generate_chunk(chunk, chain)
+            generated_map.update(chunk_results)
 
     outputs: List[VehicleDescriptionOutput] = []
-    for vehicle, result in zip(vehicles, raw_results):
-        if isinstance(result, BaseException):
+    for v in vehicles:
+        if _should_skip_generation(v.existing_description):
             outputs.append(
                 VehicleDescriptionOutput(
-                    candidate_id=vehicle.candidate_id,
-                    description=(vehicle.existing_description or "").strip(),
+                    candidate_id=v.candidate_id,
+                    description=(v.existing_description or "").strip(),
                     was_generated=False,
-                    error=str(result),
+                    error=None,
                 )
             )
         else:
-            outputs.append(result)
+            outputs.append(generated_map[v.candidate_id])
 
     return outputs

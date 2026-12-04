@@ -664,9 +664,7 @@ public sealed class VehicleService : IVehicleService
     private static VehicleImageItemResponse MapImageItem(VehicleImageEntity image) =>
         new(
             Id: image.Id,
-            ImageUrl: !string.IsNullOrWhiteSpace(image.ExternalUrl)
-                ? image.ExternalUrl
-                : BuildInternalImageUrl(image.Id),
+            ImageUrl: BuildInternalImageUrl(image.Id),
             Status: image.Status.ToString(),
             ContentType: image.ContentType,
             OriginalFileName: image.OriginalFileName,

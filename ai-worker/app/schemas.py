@@ -106,3 +106,14 @@ class VehicleDescriptionOutput(BaseModel):
 
 class GenerateDescriptionsResponse(BaseModel):
     results: List[VehicleDescriptionOutput] = Field(default_factory=list)
+
+class BatchDescriptionItem(BaseModel):
+    candidate_id: str = Field(..., description="Exact candidate_id from the input vehicle object.")
+    description: str = Field(
+        ...,
+        description="2 to 4 concise, factual, buyer-ready sentences grounded strictly in the provided vehicle specs and metadata.",
+    )
+
+
+class BatchGeneratedDescriptions(BaseModel):
+    items: List[BatchDescriptionItem] = Field(default_factory=list)

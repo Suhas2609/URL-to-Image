@@ -20,7 +20,4 @@ public sealed class AwsS3Options
 
     [Range(1, 1440)]
     public int PresignedUrlExpiryMinutes { get; set; } = 60;
-
-    [Range(1, 64)]
-    public int MaxImageDownloadConcurrency { get; set; } = 8;
 }

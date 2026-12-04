@@ -155,7 +155,7 @@ public sealed class Phase5CommitService : IPhase5CommitService
                         SourceUrl = Truncate(stagedImg.StagingKey, 2048),
                         FinalSourceUrl = Truncate(promoted.PermUrl, 2048),
                         StorageKey = Truncate(promoted.PermKey, 500),
-                        ExternalUrl = Truncate(promoted.PermUrl, 2048),
+                        ExternalUrl = null,
                         DisplayOrder = displayOrder,
                         IsPrimary = isPrimary,
                         ContentType = Truncate(contentType, 100),

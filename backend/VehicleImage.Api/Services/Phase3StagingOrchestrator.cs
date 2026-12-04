@@ -1,6 +1,3 @@
-using System.Net;
-using Microsoft.Extensions.Options;
-using VehicleImage.Api.Configuration;
 using VehicleImage.Api.DTOs.Vehicles;
 using VehicleImage.Api.Exceptions;
 using VehicleImage.Api.ImageProcessing;
@@ -14,34 +11,25 @@ namespace VehicleImage.Api.Services;
 public sealed class Phase3StagingOrchestrator : IPhase3StagingOrchestrator
 {
     private readonly IAiDescriptionClient _aiDescriptionClient;
-    private readonly IHttpClientFactory _httpClientFactory;
     private readonly UrlValidator _urlValidator;
-    private readonly GoogleDriveApiRetriever _googleDriveRetriever;
+    private readonly RetrievalOrchestrator _retrievalOrchestrator;
     private readonly ImageValidator _imageValidator;
     private readonly IStagingMediaStorage _stagingMediaStorage;
-    private readonly AwsS3Options _s3Options;
-    private readonly RetrievalOptions _retrievalOptions;
     private readonly ILogger<Phase3StagingOrchestrator> _logger;
 
     public Phase3StagingOrchestrator(
         IAiDescriptionClient aiDescriptionClient,
-        IHttpClientFactory httpClientFactory,
         UrlValidator urlValidator,
-        GoogleDriveApiRetriever googleDriveRetriever,
+        RetrievalOrchestrator retrievalOrchestrator,
         ImageValidator imageValidator,
         IStagingMediaStorage stagingMediaStorage,
-        IOptions<AwsS3Options> s3Options,
-        IOptions<RetrievalOptions> retrievalOptions,
         ILogger<Phase3StagingOrchestrator> logger)
     {
         _aiDescriptionClient = aiDescriptionClient;
-        _httpClientFactory = httpClientFactory;
         _urlValidator = urlValidator;
-        _googleDriveRetriever = googleDriveRetriever;
+        _retrievalOrchestrator = retrievalOrchestrator;
         _imageValidator = imageValidator;
         _stagingMediaStorage = stagingMediaStorage;
-        _s3Options = s3Options.Value;
-        _retrievalOptions = retrievalOptions.Value;
         _logger = logger;
     }
 
@@ -223,8 +211,8 @@ public sealed class Phase3StagingOrchestrator : IPhase3StagingOrchestrator
         List<LocalImageAsset> localAssets,
         CancellationToken cancellationToken)
     {
-        int concurrency = Math.Max(1, _s3Options.MaxImageDownloadConcurrency);
-        using var semaphore = new SemaphoreSlim(concurrency, concurrency);
+        using var semaphore = new SemaphoreSlim(2, 2);
+        using var downloadPacing = new SemaphoreSlim(1, 1);
 
         // Build case-insensitive filename lookup for uploaded Phase 0 image streams.
         var byFileName = new Dictionary<string, LocalImageAsset>(StringComparer.OrdinalIgnoreCase);
@@ -248,6 +236,7 @@ public sealed class Phase3StagingOrchestrator : IPhase3StagingOrchestrator
                 localAssets,
                 byFileName,
                 semaphore,
+                downloadPacing,
                 cancellationToken);
         }
 
@@ -261,6 +250,7 @@ public sealed class Phase3StagingOrchestrator : IPhase3StagingOrchestrator
         List<LocalImageAsset> localAssets,
         Dictionary<string, LocalImageAsset> localByName,
         SemaphoreSlim semaphore,
+        SemaphoreSlim downloadPacing,
         CancellationToken cancellationToken)
     {
         var sources = ResolveCandidateSources(candidate, localAssets, localByName);
@@ -280,6 +270,7 @@ public sealed class Phase3StagingOrchestrator : IPhase3StagingOrchestrator
                 slotNumber,
                 sourceSpec,
                 semaphore,
+                downloadPacing,
                 cancellationToken);
         }
 
@@ -368,6 +359,7 @@ public sealed class Phase3StagingOrchestrator : IPhase3StagingOrchestrator
         int slotIndex,
         ImageSourceSpec sourceSpec,
         SemaphoreSlim semaphore,
+        SemaphoreSlim downloadPacing,
         CancellationToken cancellationToken)
     {
         await semaphore.WaitAsync(cancellationToken);
@@ -403,7 +395,10 @@ public sealed class Phase3StagingOrchestrator : IPhase3StagingOrchestrator
                     null);
             }
 
-            using var downloadedStream = await FetchExternalImageAsync(sourceSpec.SourceLabel, cancellationToken);
+            using var downloadedStream = await FetchExternalImageAsync(
+                sourceSpec.SourceLabel,
+                downloadPacing,
+                cancellationToken);
             ImageMetadata remoteMetadata = await _imageValidator.ValidateAsync(downloadedStream, cancellationToken);
             downloadedStream.Position = 0;
 
@@ -453,122 +448,36 @@ public sealed class Phase3StagingOrchestrator : IPhase3StagingOrchestrator
         }
     }
 
-    private async Task<MemoryStream> FetchExternalImageAsync(string rawUrl, CancellationToken cancellationToken)
-    {
-        Uri currentUri = _urlValidator.Validate(rawUrl);
-
-        if (_googleDriveRetriever.CanHandle(currentUri))
-        {
-            using RetrievedImage driveImage = await _googleDriveRetriever.RetrieveFileAsync(currentUri, cancellationToken);
-            if (driveImage.Content is MemoryStream ms)
-            {
-                return new MemoryStream(ms.ToArray(), writable: false);
-            }
-
-            var copy = new MemoryStream();
-            await driveImage.Content.CopyToAsync(copy, cancellationToken);
-            copy.Position = 0;
-            return copy;
-        }
-
-        HttpClient client = _httpClientFactory.CreateClient(IngressSourceResolver.SsrfGuardedHttpClientName);
-
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(_retrievalOptions.TimeoutSeconds));
-
-        int redirects = 0;
-        while (true)
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
-            request.Headers.UserAgent.ParseAdd(_retrievalOptions.UserAgent);
-
-            using HttpResponseMessage response = await client.SendAsync(
-                request,
-                HttpCompletionOption.ResponseHeadersRead,
-                timeoutCts.Token);
-
-            if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is not null)
-            {
-                redirects++;
-                if (redirects > _retrievalOptions.MaxRedirects)
-                {
-                    throw ImageIngestionException.RedirectLimitExceeded(_retrievalOptions.MaxRedirects);
-                }
-
-                Uri nextUri = response.Headers.Location.IsAbsoluteUri
-                    ? response.Headers.Location
-                    : new Uri(currentUri, response.Headers.Location);
-                currentUri = _urlValidator.Validate(nextUri.AbsoluteUri);
-                continue;
-            }
-
-            if (response.StatusCode == HttpStatusCode.NotFound)
-            {
-                throw ImageIngestionException.HttpNotFound();
-            }
-
-            if (response.StatusCode == HttpStatusCode.Unauthorized)
-            {
-                throw ImageIngestionException.HttpUnauthorized();
-            }
-
-            if (response.StatusCode == HttpStatusCode.Forbidden)
-            {
-                throw ImageIngestionException.HttpForbidden();
-            }
-
-            if (!response.IsSuccessStatusCode)
-            {
-                throw ImageIngestionException.HttpError((int)response.StatusCode);
-            }
-
-            long? contentLength = response.Content.Headers.ContentLength;
-            if (contentLength.HasValue && contentLength.Value > _retrievalOptions.MaxDownloadBytes)
-            {
-                throw ImageIngestionException.ImageTooLarge(_retrievalOptions.MaxDownloadBytes);
-            }
-
-            await using Stream networkStream = await response.Content.ReadAsStreamAsync(timeoutCts.Token);
-            return await ReadBoundedAsync(networkStream, _retrievalOptions.MaxDownloadBytes, timeoutCts.Token);
-        }
-    }
-
-    private static async Task<MemoryStream> ReadBoundedAsync(
-        Stream stream,
-        long maxBytes,
+    private async Task<MemoryStream> FetchExternalImageAsync(
+        string rawUrl,
+        SemaphoreSlim downloadPacing,
         CancellationToken cancellationToken)
     {
-        var buffer = new byte[81920];
-        var result = new MemoryStream();
-        long totalRead = 0;
-
+        Uri sourceUri = _urlValidator.Validate(rawUrl);
+        await downloadPacing.WaitAsync(cancellationToken);
         try
         {
-            while (true)
-            {
-                int bytesRead = await stream.ReadAsync(buffer, cancellationToken);
-                if (bytesRead == 0)
-                {
-                    break;
-                }
-
-                totalRead += bytesRead;
-                if (totalRead > maxBytes)
-                {
-                    throw ImageIngestionException.ImageTooLarge(maxBytes);
-                }
-
-                result.Write(buffer, 0, bytesRead);
-            }
-
-            result.Position = 0;
-            return result;
+            await Task.Delay(350, cancellationToken);
         }
-        catch
+        finally
         {
-            result.Dispose();
-            throw;
+            downloadPacing.Release();
         }
+
+        await using IAsyncEnumerator<RetrievedImage> candidates = _retrievalOrchestrator
+            .RetrieveCandidatesAsync(sourceUri, cancellationToken)
+            .GetAsyncEnumerator(cancellationToken);
+
+        if (!await candidates.MoveNextAsync())
+        {
+            throw ImageIngestionException.NoImageFound();
+        }
+
+        using RetrievedImage retrieved = candidates.Current;
+        var image = new MemoryStream();
+        await retrieved.Content.CopyToAsync(image, cancellationToken);
+        image.Position = 0;
+        return image;
     }
 
     private static async Task<List<LocalImageAsset>> MaterializeLocalAssetsAsync(

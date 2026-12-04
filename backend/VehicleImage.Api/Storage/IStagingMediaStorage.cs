@@ -24,6 +24,10 @@ public interface IStagingMediaStorage
         int displayOrder,
         CancellationToken cancellationToken = default);
 
+    Task<Stream> OpenPromotedImageAsync(
+        string storageKey,
+        CancellationToken cancellationToken = default);
+
     Task DeletePromotedKeysAsync(
         IEnumerable<string> promotedKeys,
         CancellationToken cancellationToken = default);

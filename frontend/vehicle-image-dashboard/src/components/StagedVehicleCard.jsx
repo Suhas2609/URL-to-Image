@@ -121,7 +121,7 @@ export default function StagedVehicleCard({ vehicle, onChange }) {
     } catch (err) {
       setRegenError(err.detail || err.message || 'Unable to regenerate description.');
     } finally {
-      setRegenerating(false);
+      setRegenating(false);
     }
   }
 

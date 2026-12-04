@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Net;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Microsoft.Extensions.Options;
@@ -191,6 +192,41 @@ public sealed class S3StagingMediaStorage : IStagingMediaStorage
         return new PromotedS3ObjectResult(PermKey: permKey, PermUrl: permUrl);
     }
 
+    public async Task<Stream> OpenPromotedImageAsync(
+        string storageKey,
+        CancellationToken cancellationToken = default)
+    {
+        string vehiclesPrefix = $"{_options.VehiclesPrefix.Trim('/')}/";
+        if (string.IsNullOrWhiteSpace(storageKey) ||
+            !storageKey.StartsWith(vehiclesPrefix, StringComparison.Ordinal) ||
+            storageKey.Contains("..", StringComparison.Ordinal) ||
+            storageKey.Contains('\\', StringComparison.Ordinal))
+        {
+            throw new ValidationException(
+                $"Invalid promoted image key '{storageKey}': must start with '{vehiclesPrefix}' and must not contain path traversal segments.");
+        }
+
+        GetObjectResponse response;
+        try
+        {
+            response = await _s3Client.GetObjectAsync(
+                new GetObjectRequest
+                {
+                    BucketName = _options.BucketName,
+                    Key = storageKey
+                },
+                cancellationToken);
+        }
+        catch (AmazonS3Exception ex) when (
+            ex.StatusCode == HttpStatusCode.NotFound ||
+            string.Equals(ex.ErrorCode, "NoSuchKey", StringComparison.Ordinal))
+        {
+            throw new FileNotFoundException("Promoted S3 image was not found.", storageKey, ex);
+        }
+
+        return new OwnedS3ResponseStream(response);
+    }
+
     public async Task DeletePromotedKeysAsync(
         IEnumerable<string> promotedKeys,
         CancellationToken cancellationToken = default)
@@ -227,6 +263,59 @@ public sealed class S3StagingMediaStorage : IStagingMediaStorage
                     chunk.Length,
                     _options.BucketName);
             }
+        }
+    }
+
+    private sealed class OwnedS3ResponseStream : Stream
+    {
+        private GetObjectResponse? _response;
+
+        public OwnedS3ResponseStream(GetObjectResponse response)
+        {
+            _response = response;
+        }
+
+        private Stream Inner => _response?.ResponseStream
+            ?? throw new ObjectDisposedException(nameof(OwnedS3ResponseStream));
+
+        public override bool CanRead => _response is not null && Inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => Inner.Read(buffer, offset, count);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            Inner.ReadAsync(buffer, cancellationToken);
+        public override Task<int> ReadAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken) =>
+            Inner.ReadAsync(buffer, offset, count, cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                    Interlocked.Exchange(ref _response, null)?.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+
+        public override ValueTask DisposeAsync()
+        {
+            Interlocked.Exchange(ref _response, null)?.Dispose();
+            return base.DisposeAsync();
         }
     }
 }

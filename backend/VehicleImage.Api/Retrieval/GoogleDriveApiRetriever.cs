@@ -872,6 +872,7 @@ public sealed partial class GoogleDriveApiRetriever
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
 
         using var request = new HttpRequestMessage(HttpMethod.Get, requestUrl);
+        request.Headers.UserAgent.ParseAdd(DirectImageRetriever.UserAgent);
         request.Headers.TryAddWithoutValidation("X-Goog-Api-Key", _options.ApiKey);
         if (!string.IsNullOrEmpty(resourceKey))
         {

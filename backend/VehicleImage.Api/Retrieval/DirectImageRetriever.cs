@@ -13,6 +13,7 @@ namespace VehicleImage.Api.Retrieval;
 public sealed class DirectImageRetriever
 {
     public const string HttpClientName = "ImageRetrievalClient";
+    public const string UserAgent = "VehicleImageSystem/1.0 (https://localhost; dev@local)";
     internal const int ClassificationPrefixBytes = 1024;
 
     private readonly IHttpClientFactory _httpClientFactory;
@@ -137,7 +138,7 @@ public sealed class DirectImageRetriever
         for (int hop = 0; hop <= _retrievalOptions.MaxRedirects; hop++)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
-            request.Headers.TryAddWithoutValidation("User-Agent", _retrievalOptions.UserAgent);
+            request.Headers.UserAgent.ParseAdd(UserAgent);
             request.Headers.TryAddWithoutValidation(
                 "Accept",
                 "image/webp,image/png,image/jpeg,image/*;q=0.9,text/html,application/xhtml+xml;q=0.8,*/*;q=0.5");

@@ -21,8 +21,8 @@ const DEMO_PRESETS = [
     imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/3/39/2021_BMW_M3_Competition_Automatic_3.0_Front.jpg/960px-2021_BMW_M3_Competition_Automatic_3.0_Front.jpg'
   },
   {
-    id: 'preset-vehicle-d',
-    label: 'Vehicle D: Google Drive Link',
+    id: 'preset-vehicle-c',
+    label: 'Vehicle C: Google Drive Link',
     make: 'Audi',
     model: 'Q8',
     variant: 'Public Drive Image',
@@ -30,8 +30,17 @@ const DEMO_PRESETS = [
     imageUrl: 'https://drive.google.com/file/d/1vVmSij8_uucil8aB3UlqFkdu_FZrp-S0/view?usp=drive_link'
   },
   {
-    id: 'preset-vehicle-c',
-    label: 'Vehicle C: Blocked Localhost URL',
+    id: 'preset-vehicle-d',
+    label: 'Vehicle D: Google Drive Folder',
+    make: 'Audi',
+    model: 'Q8',
+    variant: 'Public Drive Folder',
+    year: 2026,
+    imageUrl: 'https://drive.google.com/drive/folders/1RH4RPiUEYpA0GNHOj3yOrBGi0Nx8v7lE'
+  },
+  {
+    id: 'preset-vehicle-e',
+    label: 'Vehicle E: Blocked Localhost URL',
     make: 'Audi',
     model: 'RS6 Avant',
     variant: 'Performance',

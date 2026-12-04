@@ -1,4 +1,6 @@
+import asyncio
 import json
+import re
 from typing import Any, Dict, List
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable
@@ -39,12 +41,11 @@ MAPPING_PROMPT = ChatPromptTemplate.from_messages(
 
 
 def build_mapping_chain(llm: Any) -> Runnable:
-    structured_llm = llm.with_structured_output(ColumnMappingResult, method="json_schema")
+    structured_llm = llm.with_structured_output(ColumnMappingResult, method="function_calling")
     return MAPPING_PROMPT | structured_llm
 
 
 def sanitize_mapping_result(raw: Any, input_headers: List[str]) -> ColumnMappingResult:
-    """Strip any hallucinated headers not in input_headers and preserve unmapped columns deterministically."""
     if isinstance(raw, ColumnMappingResult):
         candidate = raw
     elif isinstance(raw, dict):
@@ -89,7 +90,6 @@ def sanitize_mapping_result(raw: Any, input_headers: List[str]) -> ColumnMapping
             cleaned_unmapped.append(col)
             seen_unmapped.add(col)
 
-    # Ensure no legitimate unmapped input header is dropped even if the model omitted it.
     for col in input_headers:
         if col not in claimed_headers and col not in seen_unmapped:
             cleaned_unmapped.append(col)
@@ -110,10 +110,24 @@ async def map_columns_with_chain(
     if not headers:
         return ColumnMappingResult()
 
-    raw_result = await chain.ainvoke(
-        {
-            "headers_json": json.dumps(headers, ensure_ascii=False),
-            "sample_rows_json": json.dumps(sample_rows, ensure_ascii=False),
-        }
-    )
-    return sanitize_mapping_result(raw_result, headers)
+    trimmed_samples = [
+        {k: (v[:160] if isinstance(v, str) else v) for k, v in row.items()}
+        for row in sample_rows[:5]
+    ]
+    payload = {
+        "headers_json": json.dumps(headers, ensure_ascii=False),
+        "sample_rows_json": json.dumps(trimmed_samples, ensure_ascii=False),
+    }
+
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        try:
+            raw_result = await chain.ainvoke(payload)
+            return sanitize_mapping_result(raw_result, headers)
+        except Exception as exc:
+            last_exc = exc
+            if attempt < 2:
+                await asyncio.sleep(3.0 * (attempt + 1))
+
+    assert last_exc is not None
+    raise last_exc

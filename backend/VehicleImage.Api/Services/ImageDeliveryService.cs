@@ -9,15 +9,18 @@ public sealed class ImageDeliveryService : IImageDeliveryService
 {
     private readonly ApplicationDbContext _dbContext;
     private readonly IImageStorage _imageStorage;
+    private readonly IStagingMediaStorage _stagingMediaStorage;
     private readonly ILogger<ImageDeliveryService> _logger;
 
     public ImageDeliveryService(
         ApplicationDbContext dbContext,
         IImageStorage imageStorage,
+        IStagingMediaStorage stagingMediaStorage,
         ILogger<ImageDeliveryService> logger)
     {
         _dbContext = dbContext;
         _imageStorage = imageStorage;
+        _stagingMediaStorage = stagingMediaStorage;
         _logger = logger;
     }
 
@@ -38,7 +41,12 @@ public sealed class ImageDeliveryService : IImageDeliveryService
         Stream fileStream;
         try
         {
-            fileStream = await _imageStorage.OpenReadAsync(imageRecord.StorageKey, cancellationToken);
+            fileStream = string.Equals(
+                    imageRecord.RetrievalStrategy,
+                    "S3StagingPromotion",
+                    StringComparison.Ordinal)
+                ? await _stagingMediaStorage.OpenPromotedImageAsync(imageRecord.StorageKey, cancellationToken)
+                : await _imageStorage.OpenReadAsync(imageRecord.StorageKey, cancellationToken);
         }
         catch (FileNotFoundException ex)
         {

@@ -49,7 +49,7 @@ public sealed class RetrievalOrchestrator
             yield break;
         }
 
-        // Single initial GET — no mandatory HEAD request (Decision 4 & Section 9.2)
+        // Single initial GET â€” no mandatory HEAD request (Decision 4 & Section 9.2)
         var (initialFetch, charset) = await _directRetriever.FetchWithRetriesAsync(
             source,
             "Direct",
