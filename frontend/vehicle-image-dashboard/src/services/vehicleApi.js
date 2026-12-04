@@ -164,7 +164,123 @@ export async function importVehiclesCsv(file) {
   });
 }
 
+export async function submitIngressBatch({ files = [], sourceUrls = [] }) {
+  const formData = new FormData();
+  for (const file of files) {
+    formData.append('files', file);
+  }
+  for (const url of sourceUrls) {
+    formData.append('sourceUrls', url);
+  }
+
+  return request(`${API_BASE}/api/vehicles/import/ingress`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json'
+    },
+    body: formData
+  });
+}
+
+export async function submitCleanPreviewBatch({ files = [], sourceUrls = [] }) {
+  const formData = new FormData();
+  for (const file of files) {
+    formData.append('files', file);
+  }
+  for (const url of sourceUrls) {
+    formData.append('sourceUrls', url);
+  }
+
+  return request(`${API_BASE}/api/vehicles/import/clean`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json'
+    },
+    body: formData
+  });
+}
+
+export async function stageImportBatch({ files = [], sourceUrls = [] }) {
+  const formData = new FormData();
+  for (const file of files) {
+    formData.append('files', file);
+  }
+  for (const url of sourceUrls) {
+    formData.append('sourceUrls', url);
+  }
+
+  return request(`${API_BASE}/api/vehicles/import/stage`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json'
+    },
+    body: formData
+  });
+}
+
+export async function regenerateVehicleDescription(payload) {
+  return request(`${API_BASE}/api/vehicles/import/regenerate-description`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json'
+    },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function discardStagedBatch(batchId) {
+  return request(`${API_BASE}/api/vehicles/import/staging/${encodeURIComponent(batchId)}`, {
+    method: 'DELETE',
+    headers: { Accept: 'application/json' }
+  });
+}
+
+export async function commitStagedBatch({ batchId, vehicles }) {
+  return request(`${API_BASE}/api/vehicles/import/commit`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json'
+    },
+    body: JSON.stringify({ batchId, vehicles })
+  });
+}
+
+export async function exportVehiclesXlsx(params = {}) {
+  const query = new URLSearchParams();
+  if (params.search) query.set('search', params.search);
+  if (params.make) query.set('make', params.make);
+  if (params.fuelType) query.set('fuelType', params.fuelType);
+  if (params.year) query.set('year', String(params.year));
+
+  const qs = query.toString();
+  const url = `${API_BASE}/api/vehicles/export${qs ? `?${qs}` : ''}`;
+  const response = await fetch(url, {
+    headers: {
+      Accept: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    }
+  });
+
+  if (!response.ok) {
+    throw new ApiError({
+      code: 'EXPORT_FAILED',
+      title: 'Export Failed',
+      detail: `Failed to export .xlsx catalog (HTTP ${response.status}).`,
+      status: response.status
+    });
+  }
+
+  const blob = await response.blob();
+  const disposition = response.headers.get('content-disposition') || '';
+  const match = disposition.match(/filename="?([^"]+)"?/i);
+  const fileName = match?.[1] || 'vehicles-export.xlsx';
+
+  return { blob, fileName };
+}
+
 export function resolveInternalImageUrl(imageUrl) {
   if (!imageUrl) return null;
+  if (/^https?:\/\//i.test(imageUrl)) return imageUrl;
   return `${API_BASE}${imageUrl}`;
 }

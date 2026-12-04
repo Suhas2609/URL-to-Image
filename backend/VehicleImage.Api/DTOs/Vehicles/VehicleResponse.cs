@@ -17,5 +17,12 @@ public sealed record VehicleResponse(
     string? RetrievalStrategy,
     DateTime CreatedAt,
     DateTime UpdatedAt,
-    IReadOnlyList<VehicleImageItemResponse>? Images = null
+    IReadOnlyList<VehicleImageItemResponse>? Images = null,
+    string? VinOrStockNumber = null,
+    int? KmRan = null,
+    string? FuelType = null,
+    string? Transmission = null,
+    decimal? AskingPrice = null,
+    string? Description = null,
+    string? MetadataJson = null
 );

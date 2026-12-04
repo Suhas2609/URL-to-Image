@@ -37,6 +37,18 @@ public class VehicleImageConfiguration : IEntityTypeConfiguration<VehicleImageEn
             .IsRequired()
             .HasMaxLength(500);
 
+        builder.Property(image => image.ExternalUrl)
+            .IsRequired(false)
+            .HasMaxLength(2048);
+
+        builder.Property(image => image.DisplayOrder)
+            .IsRequired()
+            .HasDefaultValue(1);
+
+        builder.Property(image => image.IsPrimary)
+            .IsRequired()
+            .HasDefaultValue(false);
+
         builder.Property(image => image.ContentType)
             .IsRequired()
             .HasMaxLength(100);

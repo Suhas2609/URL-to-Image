@@ -1,5 +1,7 @@
 import React from 'react';
+import { Link, Route, Routes } from 'react-router-dom';
 import DashboardPage from './pages/DashboardPage';
+import VehicleDetailsPage from './pages/VehicleDetailsPage';
 
 export default function App() {
   return (
@@ -7,7 +9,11 @@ export default function App() {
       <header className="app-header">
         <div className="app-header-inner">
           <div className="brand-group">
-            <h1 className="brand-title">VehicleImageSystem</h1>
+            <h1 className="brand-title">
+              <Link to="/" className="brand-link">
+                VehicleImageSystem
+              </Link>
+            </h1>
             <p className="brand-subtitle">
               Multi-Source Vehicle Image Retrieval, Validation, Internal Storage &amp; Delivery
             </p>
@@ -20,7 +26,11 @@ export default function App() {
           </div>
         </div>
       </header>
-      <DashboardPage />
+      <Routes>
+        <Route path="/" element={<DashboardPage />} />
+        <Route path="/vehicles/:id" element={<VehicleDetailsPage />} />
+        <Route path="*" element={<DashboardPage />} />
+      </Routes>
     </div>
   );
 }

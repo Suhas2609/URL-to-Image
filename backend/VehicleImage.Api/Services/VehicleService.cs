@@ -624,7 +624,9 @@ public sealed class VehicleService : IVehicleService
 
     private static IEnumerable<VehicleImageEntity> OrderImagesByResolution(IEnumerable<VehicleImageEntity> images) =>
         images
-            .OrderByDescending(i => i.TotalPixels > 0 ? i.TotalPixels : (long)i.Width * i.Height)
+            .OrderByDescending(i => i.IsPrimary)
+            .ThenBy(i => i.DisplayOrder)
+            .ThenByDescending(i => i.TotalPixels > 0 ? i.TotalPixels : (long)i.Width * i.Height)
             .ThenByDescending(i => i.Width)
             .ThenByDescending(i => i.Height)
             .ThenBy(i => i.CreatedAt)
@@ -662,7 +664,9 @@ public sealed class VehicleService : IVehicleService
     private static VehicleImageItemResponse MapImageItem(VehicleImageEntity image) =>
         new(
             Id: image.Id,
-            ImageUrl: BuildInternalImageUrl(image.Id),
+            ImageUrl: !string.IsNullOrWhiteSpace(image.ExternalUrl)
+                ? image.ExternalUrl
+                : BuildInternalImageUrl(image.Id),
             Status: image.Status.ToString(),
             ContentType: image.ContentType,
             OriginalFileName: image.OriginalFileName,
@@ -673,7 +677,9 @@ public sealed class VehicleService : IVehicleService
             Format: image.Format,
             RetrievalStrategy: image.RetrievalStrategy,
             CreatedAt: image.CreatedAt,
-            UpdatedAt: image.UpdatedAt);
+            UpdatedAt: image.UpdatedAt,
+            DisplayOrder: image.DisplayOrder,
+            IsPrimary: image.IsPrimary);
 
     private static IReadOnlyList<ImageIngestionFailureItem> MapOutcomes(IReadOnlyList<IngestionItemOutcome> outcomes) =>
         outcomes.Select(o => new ImageIngestionFailureItem(
@@ -708,7 +714,14 @@ public sealed class VehicleService : IVehicleService
             RetrievalStrategy: primary?.RetrievalStrategy,
             CreatedAt: vehicle.CreatedAt,
             UpdatedAt: vehicle.UpdatedAt,
-            Images: orderedImages);
+            Images: orderedImages,
+            VinOrStockNumber: vehicle.VinOrStockNumber,
+            KmRan: vehicle.KmRan,
+            FuelType: vehicle.FuelType,
+            Transmission: vehicle.Transmission,
+            AskingPrice: vehicle.AskingPrice,
+            Description: vehicle.Description,
+            MetadataJson: vehicle.MetadataJson);
     }
 
     private async Task CompensateFilesDeleteAsync(IEnumerable<string> storageKeys)

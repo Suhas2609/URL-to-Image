@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
@@ -33,6 +34,12 @@ public sealed record DriveFolderItemResult(
     IngestionItemOutcome? Skipped
 );
 
+public sealed record DriveIngressOutcome(
+    IReadOnlyList<IngressStreamItem> Workbooks,
+    IReadOnlyList<IngressStreamItem> Images,
+    IReadOnlyList<string> Warnings
+);
+
 /// <summary>
 /// Retrieves publicly shared ("Anyone with the link") Google Drive files and folders
 /// using the official Google Drive API v3 authenticated with a backend-only API key.
@@ -46,6 +53,10 @@ public sealed partial class GoogleDriveApiRetriever
     private const string DriveUserContentHost = "drive.usercontent.google.com";
     private const string DocsHost = "docs.google.com";
     private const string FolderMimeType = "application/vnd.google-apps.folder";
+    private const string GoogleSpreadsheetMimeType = "application/vnd.google-apps.spreadsheet";
+    private const string XlsxMimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    private const string LegacyXlsMimeType = "application/vnd.ms-excel";
+    private const string CsvMimeType = "text/csv";
     private const string GoogleAppsMimePrefix = "application/vnd.google-apps.";
     private const int ClassificationPrefixBytes = 1024;
 
@@ -279,6 +290,450 @@ public sealed partial class GoogleDriveApiRetriever
             throw ImageIngestionException.NoImageFound(message);
         }
     }
+
+    public async Task<DriveIngressOutcome> RetrieveIngressTargetAsync(
+        Uri source,
+        long maxFileBytes,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        EnsureApiKeyConfigured();
+
+        DriveTarget target = ParseAndValidateTarget(source);
+        var workbooks = new List<IngressStreamItem>();
+        var images = new List<IngressStreamItem>();
+        var warnings = new List<string>();
+
+        try
+        {
+            if (target.Kind == DriveTargetKind.Folder)
+            {
+                await RetrieveIngressFolderAsync(
+                    source,
+                    target.Id,
+                    target.ResourceKey,
+                    maxFileBytes,
+                    workbooks,
+                    images,
+                    warnings,
+                    cancellationToken);
+                return new DriveIngressOutcome(workbooks, images, warnings);
+            }
+
+            DriveFileMetadata metadata = await GetFileMetadataAsync(target.Id, target.ResourceKey, cancellationToken);
+            if (metadata.Trashed == true)
+            {
+                throw ImageIngestionException.HttpNotFound();
+            }
+
+            string mime = metadata.MimeType?.Trim() ?? string.Empty;
+            string ext = Path.GetExtension(metadata.Name ?? string.Empty).ToLowerInvariant();
+
+            if (string.Equals(mime, FolderMimeType, StringComparison.OrdinalIgnoreCase))
+            {
+                await RetrieveIngressFolderAsync(
+                    source,
+                    target.Id,
+                    target.ResourceKey,
+                    maxFileBytes,
+                    workbooks,
+                    images,
+                    warnings,
+                    cancellationToken);
+                return new DriveIngressOutcome(workbooks, images, warnings);
+            }
+
+            if (IsRejectedSpreadsheetFormat(mime, ext))
+            {
+                throw new ValidationException(
+                    $"CSV (.csv) and legacy Excel (.xls) files are not supported ('{metadata.Name ?? target.Id}'). Please provide a .xlsx file, Google Sheet, or supported image.");
+            }
+
+            if (string.Equals(mime, GoogleSpreadsheetMimeType, StringComparison.OrdinalIgnoreCase))
+            {
+                workbooks.Add(await ExportGoogleSpreadsheetAsync(
+                    metadata,
+                    target.ResourceKey,
+                    "GoogleDriveSheet",
+                    source.AbsoluteUri,
+                    maxFileBytes,
+                    cancellationToken));
+                return new DriveIngressOutcome(workbooks, images, warnings);
+            }
+
+            if (IsXlsxFile(mime, ext))
+            {
+                workbooks.Add(await DownloadXlsxMediaAsync(
+                    metadata,
+                    target.ResourceKey,
+                    "GoogleDriveFile",
+                    source.AbsoluteUri,
+                    maxFileBytes,
+                    cancellationToken));
+                return new DriveIngressOutcome(workbooks, images, warnings);
+            }
+
+            if (IsFolderCandidateImage(metadata))
+            {
+                ValidateFileMetadataForImageDownload(metadata);
+                using RetrievedImage img = await DownloadFileMediaAsync(
+                    source,
+                    metadata,
+                    target.ResourceKey,
+                    Math.Min(maxFileBytes, _options.MaxIndividualImageBytes),
+                    cancellationToken);
+
+                var copy = new MemoryStream();
+                await img.Content.CopyToAsync(copy, cancellationToken);
+                copy.Position = 0;
+
+                images.Add(new IngressStreamItem(
+                    FileName: metadata.Name ?? $"{target.Id}{GetExtensionForContentType(img.ContentType)}",
+                    ContentType: img.ContentType ?? "image/jpeg",
+                    FileSize: copy.Length,
+                    SourceKind: "GoogleDriveFile",
+                    SourceReference: source.AbsoluteUri,
+                    Content: copy));
+
+                return new DriveIngressOutcome(workbooks, images, warnings);
+            }
+
+            throw ImageIngestionException.UnsupportedSource(
+                $"The Google Drive file '{metadata.Name ?? target.Id}' ({mime}) is not a supported .xlsx workbook, Google Sheet, or image.");
+        }
+        catch
+        {
+            foreach (var item in workbooks) await item.DisposeAsync();
+            foreach (var item in images) await item.DisposeAsync();
+            throw;
+        }
+    }
+
+    private async Task RetrieveIngressFolderAsync(
+        Uri source,
+        string folderId,
+        string? resourceKey,
+        long maxFileBytes,
+        List<IngressStreamItem> workbooks,
+        List<IngressStreamItem> images,
+        List<string> warnings,
+        CancellationToken cancellationToken)
+    {
+        string? pageToken = null;
+
+        do
+        {
+            DriveFileListResponse page = await ListFolderPageAsync(
+                folderId,
+                resourceKey,
+                pageToken,
+                cancellationToken);
+
+            foreach (DriveFileMetadata file in page.Files ?? [])
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (string.IsNullOrWhiteSpace(file.Id) || file.Trashed == true)
+                {
+                    continue;
+                }
+
+                string mime = file.MimeType?.Trim() ?? string.Empty;
+                string name = string.IsNullOrWhiteSpace(file.Name) ? file.Id : file.Name.Trim();
+                string ext = Path.GetExtension(name).ToLowerInvariant();
+                string itemUrl = $"https://{DriveHost}/file/d/{file.Id}/view";
+
+                if (string.Equals(mime, FolderMimeType, StringComparison.OrdinalIgnoreCase))
+                {
+                    warnings.Add($"Skipped nested folder '{name}' (nested folder traversal is not supported).");
+                    continue;
+                }
+
+                if (IsRejectedSpreadsheetFormat(mime, ext))
+                {
+                    warnings.Add($"Skipped unsupported file '{name}' (.csv and .xls files are excluded).");
+                    continue;
+                }
+
+                try
+                {
+                    if (string.Equals(mime, GoogleSpreadsheetMimeType, StringComparison.OrdinalIgnoreCase))
+                    {
+                        workbooks.Add(await ExportGoogleSpreadsheetAsync(
+                            file,
+                            resourceKey,
+                            "GoogleDriveFolder",
+                            itemUrl,
+                            maxFileBytes,
+                            cancellationToken));
+                    }
+                    else if (IsXlsxFile(mime, ext))
+                    {
+                        workbooks.Add(await DownloadXlsxMediaAsync(
+                            file,
+                            resourceKey,
+                            "GoogleDriveFolder",
+                            itemUrl,
+                            maxFileBytes,
+                            cancellationToken));
+                    }
+                    else if (IsFolderCandidateImage(file))
+                    {
+                        ValidateFileMetadataForImageDownload(file);
+                        using RetrievedImage img = await DownloadFileMediaAsync(
+                            source,
+                            file,
+                            resourceKey,
+                            Math.Min(maxFileBytes, _options.MaxIndividualImageBytes),
+                            cancellationToken);
+
+                        var copy = new MemoryStream();
+                        await img.Content.CopyToAsync(copy, cancellationToken);
+                        copy.Position = 0;
+
+                        images.Add(new IngressStreamItem(
+                            FileName: name,
+                            ContentType: img.ContentType ?? "image/jpeg",
+                            FileSize: copy.Length,
+                            SourceKind: "GoogleDriveFolder",
+                            SourceReference: itemUrl,
+                            Content: copy));
+                    }
+                    else
+                    {
+                        warnings.Add($"Skipped unsupported file '{name}' ({mime}).");
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (ex is ImageIngestionException or ValidationException)
+                {
+                    warnings.Add($"Skipped '{name}': {ex.Message}");
+                }
+            }
+
+            pageToken = page.NextPageToken;
+        }
+        while (!string.IsNullOrWhiteSpace(pageToken));
+    }
+
+    private async Task<IngressStreamItem> ExportGoogleSpreadsheetAsync(
+        DriveFileMetadata metadata,
+        string? resourceKey,
+        string sourceKind,
+        string sourceReference,
+        long maxFileBytes,
+        CancellationToken cancellationToken)
+    {
+        string fileId = metadata.Id!;
+        string baseUrl = _options.ApiBaseUrl.TrimEnd('/');
+        string requestUrl = QueryHelpers.AddQueryString(
+            $"{baseUrl}/files/{Uri.EscapeDataString(fileId)}/export",
+            new Dictionary<string, string?>
+            {
+                ["mimeType"] = XlsxMimeType,
+                ["supportsAllDrives"] = "true"
+            });
+
+        using HttpResponseMessage response = await SendDriveApiRequestAsync(
+            requestUrl,
+            fileId,
+            resourceKey,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+
+        await EnsureDriveSuccessAsync(response, cancellationToken);
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
+
+        MemoryStream buffer = await ReadBoundedRawStreamAsync(
+            response.Content,
+            maxFileBytes,
+            timeoutCts.Token,
+            cancellationToken);
+
+        if (!HasZipOoxmlSignature(buffer))
+        {
+            await buffer.DisposeAsync();
+            throw ImageIngestionException.UnsupportedContentType(
+                $"Google Drive export for '{metadata.Name ?? fileId}' did not return a valid .xlsx file.");
+        }
+
+        string fileName = EnsureXlsxExtension(metadata.Name ?? fileId);
+        return new IngressStreamItem(
+            FileName: fileName,
+            ContentType: XlsxMimeType,
+            FileSize: buffer.Length,
+            SourceKind: sourceKind,
+            SourceReference: sourceReference,
+            Content: buffer);
+    }
+
+    private async Task<IngressStreamItem> DownloadXlsxMediaAsync(
+        DriveFileMetadata metadata,
+        string? resourceKey,
+        string sourceKind,
+        string sourceReference,
+        long maxFileBytes,
+        CancellationToken cancellationToken)
+    {
+        if (metadata.Capabilities?.CanDownload == false)
+        {
+            throw new ImageIngestionException(
+                ErrorCodes.HttpForbidden,
+                "The owner has disabled downloading for this Google Drive file.",
+                isTransient: false,
+                upstreamStatusCode: 403);
+        }
+
+        if (long.TryParse(metadata.Size, out long declaredSize) && declaredSize > maxFileBytes)
+        {
+            throw ImageIngestionException.ImageTooLarge(maxFileBytes);
+        }
+
+        string fileId = metadata.Id!;
+        string baseUrl = _options.ApiBaseUrl.TrimEnd('/');
+        string requestUrl = QueryHelpers.AddQueryString(
+            $"{baseUrl}/files/{Uri.EscapeDataString(fileId)}",
+            new Dictionary<string, string?>
+            {
+                ["alt"] = "media",
+                ["supportsAllDrives"] = "true"
+            });
+
+        using HttpResponseMessage response = await SendDriveApiRequestAsync(
+            requestUrl,
+            fileId,
+            resourceKey,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+
+        await EnsureDriveSuccessAsync(response, cancellationToken);
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
+
+        MemoryStream buffer = await ReadBoundedRawStreamAsync(
+            response.Content,
+            maxFileBytes,
+            timeoutCts.Token,
+            cancellationToken);
+
+        if (!HasZipOoxmlSignature(buffer))
+        {
+            await buffer.DisposeAsync();
+            throw ImageIngestionException.UnsupportedContentType(
+                $"Google Drive file '{metadata.Name ?? fileId}' is not a valid .xlsx OOXML archive.");
+        }
+
+        string fileName = EnsureXlsxExtension(metadata.Name ?? fileId);
+        return new IngressStreamItem(
+            FileName: fileName,
+            ContentType: XlsxMimeType,
+            FileSize: buffer.Length,
+            SourceKind: sourceKind,
+            SourceReference: sourceReference,
+            Content: buffer);
+    }
+
+    private static async Task<MemoryStream> ReadBoundedRawStreamAsync(
+        HttpContent content,
+        long maxBytes,
+        CancellationToken effectiveToken,
+        CancellationToken callerToken)
+    {
+        var memoryStream = new MemoryStream();
+        try
+        {
+            await using Stream networkStream = await content.ReadAsStreamAsync(effectiveToken);
+            byte[] chunk = new byte[16 * 1024];
+            long totalRead = 0;
+
+            while (true)
+            {
+                int bytesRead = await networkStream.ReadAsync(chunk.AsMemory(0, chunk.Length), effectiveToken);
+                if (bytesRead == 0)
+                {
+                    break;
+                }
+
+                totalRead += bytesRead;
+                if (totalRead > maxBytes)
+                {
+                    throw ImageIngestionException.ImageTooLarge(maxBytes);
+                }
+
+                memoryStream.Write(chunk, 0, bytesRead);
+            }
+
+            if (memoryStream.Length == 0)
+            {
+                throw ImageIngestionException.UnsupportedContentType("Google Drive returned an empty file body.");
+            }
+
+            memoryStream.Position = 0;
+            return memoryStream;
+        }
+        catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
+        {
+            await memoryStream.DisposeAsync();
+            throw;
+        }
+        catch (OperationCanceledException ex)
+        {
+            await memoryStream.DisposeAsync();
+            throw ImageIngestionException.RequestTimeout(inner: ex);
+        }
+        catch
+        {
+            await memoryStream.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static bool IsXlsxFile(string mime, string ext) =>
+        string.Equals(mime, XlsxMimeType, StringComparison.OrdinalIgnoreCase) ||
+        (string.Equals(mime, "application/octet-stream", StringComparison.OrdinalIgnoreCase) &&
+         string.Equals(ext, ".xlsx", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsRejectedSpreadsheetFormat(string mime, string ext) =>
+        ext is ".csv" or ".xls" ||
+        string.Equals(mime, CsvMimeType, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(mime, LegacyXlsMimeType, StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasZipOoxmlSignature(MemoryStream stream)
+    {
+        if (stream.Length < 4)
+        {
+            return false;
+        }
+
+        long orig = stream.Position;
+        stream.Position = 0;
+        Span<byte> header = stackalloc byte[4];
+        int read = stream.Read(header);
+        stream.Position = orig;
+        return read == 4 && header[0] == (byte)'P' && header[1] == (byte)'K' && header[2] == 0x03 && header[3] == 0x04;
+    }
+
+    private static string EnsureXlsxExtension(string name)
+    {
+        string trimmed = name.Trim();
+        return trimmed.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)
+            ? trimmed
+            : $"{trimmed}.xlsx";
+    }
+
+    private static string GetExtensionForContentType(string? contentType) =>
+        contentType?.ToLowerInvariant() switch
+        {
+            "image/png" => ".png",
+            "image/webp" => ".webp",
+            _ => ".jpg"
+        };
 
     private void EnsureApiKeyConfigured()
     {

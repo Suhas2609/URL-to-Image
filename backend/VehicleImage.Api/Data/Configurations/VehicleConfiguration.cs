@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using VehicleImage.Api.Entities;
-using VehicleImageEntity = VehicleImage.Api.Entities.VehicleImage;
 
 namespace VehicleImage.Api.Data.Configurations;
 
@@ -30,6 +29,33 @@ public class VehicleConfiguration : IEntityTypeConfiguration<Vehicle>
 
         builder.Property(v => v.Year)
             .IsRequired();
+
+        builder.Property(v => v.VinOrStockNumber)
+            .IsRequired(false)
+            .HasMaxLength(100);
+
+        builder.HasIndex(v => v.VinOrStockNumber);
+
+        builder.Property(v => v.KmRan)
+            .IsRequired(false);
+
+        builder.Property(v => v.FuelType)
+            .IsRequired(false)
+            .HasMaxLength(50);
+
+        builder.Property(v => v.Transmission)
+            .IsRequired(false)
+            .HasMaxLength(50);
+
+        builder.Property(v => v.AskingPrice)
+            .IsRequired(false)
+            .HasPrecision(18, 2);
+
+        builder.Property(v => v.Description)
+            .IsRequired(false);
+
+        builder.Property(v => v.MetadataJson)
+            .IsRequired(false);
 
         builder.Property(v => v.CreatedAt)
             .IsRequired()

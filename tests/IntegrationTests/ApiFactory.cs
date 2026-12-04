@@ -10,6 +10,7 @@ using Microsoft.Extensions.Options;
 using VehicleImage.Api.Configuration;
 using VehicleImage.Api.Data;
 using VehicleImage.Api.Retrieval;
+using VehicleImage.Api.Services;
 
 namespace VehicleImage.IntegrationTests;
 
@@ -64,6 +65,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             // Map mock hostname "supplier.test" to local Kestrel MockSupplierServer in test environment
             services.PostConfigure<HttpClientFactoryOptions>(DirectImageRetriever.HttpClientName, ConfigureTestHandler);
             services.PostConfigure<HttpClientFactoryOptions>(GoogleDriveApiRetriever.HttpClientName, ConfigureTestHandler);
+            services.PostConfigure<HttpClientFactoryOptions>(IngressSourceResolver.SsrfGuardedHttpClientName, ConfigureTestHandler);
 
             static void ConfigureTestHandler(HttpClientFactoryOptions options)
             {

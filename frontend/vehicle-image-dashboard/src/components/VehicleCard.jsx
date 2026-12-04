@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import StatusBadge from './StatusBadge';
 import ImagePlaceholder from './ImagePlaceholder';
 import ImageReplaceForm from './ImageReplaceForm';
@@ -42,6 +43,7 @@ function normalizeImages(vehicle) {
 }
 
 export default function VehicleCard({ vehicle, onUpdated }) {
+  const navigate = useNavigate();
   const images = normalizeImages(vehicle);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [imageLoadFailed, setImageLoadFailed] = useState(false);
@@ -56,6 +58,17 @@ export default function VehicleCard({ vehicle, onUpdated }) {
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [detailsError, setDetailsError] = useState(null);
   const [actionBanner, setActionBanner] = useState(null);
+
+  function handleCardClick(e) {
+    if (
+      e.target.closest(
+        'button, a, input, textarea, select, form, label, .replace-drawer, .details-panel'
+      )
+    ) {
+      return;
+    }
+    navigate(`/vehicles/${vehicle.id}`);
+  }
 
   useEffect(() => {
     if (images.length === 0) {
@@ -177,7 +190,11 @@ export default function VehicleCard({ vehicle, onUpdated }) {
       : currentImage;
 
   return (
-    <article className="vehicle-card" id={`vehicle-card-${vehicle.id}`}>
+    <article
+      className="vehicle-card vehicle-card-clickable"
+      id={`vehicle-card-${vehicle.id}`}
+      onClick={handleCardClick}
+    >
       <div className="vehicle-media-frame">
         {internalImageSrc && !imageLoadFailed ? (
           <img

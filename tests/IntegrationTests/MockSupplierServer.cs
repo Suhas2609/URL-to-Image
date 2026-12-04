@@ -29,6 +29,7 @@ public sealed class MockSupplierServer : IAsyncDisposable
     public byte[] ValidMediumPngBytes { get; private set; } = null!;
     public byte[] ValidPngBytes { get; private set; } = null!;
     public byte[] ValidWebPBytes { get; private set; } = null!;
+    public byte[] ValidMinimalXlsxBytes { get; private set; } = null!;
     public byte[] CorruptedJpegBytes { get; private set; } = null!;
     public byte[] UnsupportedGifBytes { get; private set; } = null!;
     public byte[] UnsupportedBmpBytes { get; private set; } = null!;
@@ -117,6 +118,7 @@ public sealed class MockSupplierServer : IAsyncDisposable
                     "drive-file-valid-png-12345" => Results.Bytes(ValidMediumPngBytes, "image/png"),
                     "drive-file-valid-webp-12345" => Results.Bytes(ValidWebPBytes, "image/webp"),
                     "drive-file-corrupted-12345" => Results.Bytes(CorruptedJpegBytes, "image/jpeg"),
+                    "drive-xlsx-file-12345" => Results.Bytes(ValidMinimalXlsxBytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
                     _ => Results.StatusCode(404)
                 };
             }
@@ -237,7 +239,167 @@ public sealed class MockSupplierServer : IAsyncDisposable
                 return Results.Json(new { nextPageToken = (string?)null, files });
             }
 
+            if (q.Contains("drive-folder-mixed-ingress-12345", StringComparison.Ordinal))
+            {
+                return Results.Json(new
+                {
+                    nextPageToken = (string?)null,
+                    files = new object[]
+                    {
+                        new { id = "drive-xlsx-file-12345", name = "vehicles.xlsx", mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size = "512", trashed = false, capabilities = new { canDownload = true } },
+                        new { id = "drive-gsheet-file-12345", name = "inventory-sheet", mimeType = "application/vnd.google-apps.spreadsheet", size = "0", trashed = false, capabilities = new { canDownload = true } },
+                        new { id = "drive-file-valid-jpg-12345", name = "hero.jpg", mimeType = "image/jpeg", size = ValidLargeJpegBytes.Length.ToString(), trashed = false, capabilities = new { canDownload = true } },
+                        new { id = "drive-csv-ignored-12345", name = "legacy.csv", mimeType = "text/csv", size = "100", trashed = false, capabilities = new { canDownload = true } },
+                        new { id = "drive-subfolder-ignored", name = "subfolder", mimeType = "application/vnd.google-apps.folder", size = "0", trashed = false }
+                    }
+                });
+            }
+
             return Results.Json(new { nextPageToken = (string?)null, files = Array.Empty<object>() });
+        });
+
+        // 1c. Mock Python ai-worker POST /map-columns endpoint
+        app.MapPost("/map-columns", async (HttpContext ctx) =>
+        {
+            using var doc = await System.Text.Json.JsonDocument.ParseAsync(ctx.Request.Body);
+            if (!doc.RootElement.TryGetProperty("headers", out var headersElement) ||
+                headersElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+            {
+                return Results.BadRequest(new { detail = "headers is required." });
+            }
+
+            List<string> headers = headersElement.EnumerateArray()
+                .Where(e => e.ValueKind == System.Text.Json.JsonValueKind.String)
+                .Select(e => e.GetString()!)
+                .ToList();
+
+            string? Match(params string[] aliases) => headers.FirstOrDefault(h =>
+                aliases.Any(a => string.Equals(h, a, StringComparison.OrdinalIgnoreCase)));
+
+            string? make = Match("Make", "Brand", "OEM", "Manufacturer");
+            string? model = Match("Model", "Car Name");
+            string? variant = Match("Variant", "Trim", "Grade", "Submodel");
+            string? year = Match("Year", "Mfg Year", "Model Year");
+            string? vin = Match("VinOrStockNumber", "VIN", "Stock Number", "Stock ID", "Chassis");
+            string? kmRan = Match("KmRan", "Odometer", "Mileage", "Km Ran");
+            string? fuelType = Match("FuelType", "Fuel", "Fuel Type");
+            string? transmission = Match("Transmission", "Gearbox");
+            string? askingPrice = Match("AskingPrice", "Asking Price", "Price");
+            string? description = Match("Description", "Notes", "Summary");
+
+            var claimed = new HashSet<string?>(StringComparer.Ordinal)
+            {
+                make, model, variant, year, vin, kmRan, fuelType, transmission, askingPrice, description
+            };
+
+            List<string> imageUrlColumns = headers.Where(h =>
+                !claimed.Contains(h) &&
+                (h.Contains("image", StringComparison.OrdinalIgnoreCase) ||
+                 h.Contains("photo", StringComparison.OrdinalIgnoreCase) ||
+                 h.Contains("gallery", StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+
+            foreach (string col in imageUrlColumns)
+            {
+                claimed.Add(col);
+            }
+
+            List<string> unmappedHeaders = headers.Where(h => !claimed.Contains(h)).ToList();
+
+            return Results.Json(new
+            {
+                make,
+                model,
+                variant,
+                year,
+                vin_or_stock_number = vin,
+                km_ran = kmRan,
+                fuel_type = fuelType,
+                transmission,
+                asking_price = askingPrice,
+                description,
+                image_url_columns = imageUrlColumns,
+                unmapped_headers = unmappedHeaders
+            });
+        });
+
+        // 1d. Mock Python ai-worker POST /generate-descriptions endpoint
+        app.MapPost("/generate-descriptions", async (HttpContext ctx) =>
+        {
+            using var doc = await System.Text.Json.JsonDocument.ParseAsync(ctx.Request.Body);
+            if (!doc.RootElement.TryGetProperty("vehicles", out var vehiclesElement) ||
+                vehiclesElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+            {
+                return Results.BadRequest(new { detail = "vehicles is required." });
+            }
+
+            var results = new List<object>();
+            foreach (var v in vehiclesElement.EnumerateArray())
+            {
+                if (v.TryGetProperty("image_urls", out _) || v.TryGetProperty("ImageUrls", out _))
+                {
+                    return Results.BadRequest(new { detail = "image_urls must not be sent to /generate-descriptions." });
+                }
+
+                string candidateId = v.TryGetProperty("candidate_id", out var cid) ? cid.GetString() ?? "" : "";
+                string make = v.TryGetProperty("make", out var mk) && mk.ValueKind == System.Text.Json.JsonValueKind.String ? mk.GetString() ?? "" : "Vehicle";
+                string model = v.TryGetProperty("model", out var md) && md.ValueKind == System.Text.Json.JsonValueKind.String ? md.GetString() ?? "" : "";
+                string existing = v.TryGetProperty("existing_description", out var ed) && ed.ValueKind == System.Text.Json.JsonValueKind.String ? ed.GetString() ?? "" : "";
+
+                if (string.Equals(make, "FailDescMake", StringComparison.OrdinalIgnoreCase))
+                {
+                    results.Add(new
+                    {
+                        candidate_id = candidateId,
+                        description = existing,
+                        was_generated = false,
+                        error = "Simulated description failure"
+                    });
+                    continue;
+                }
+
+                if (existing.Trim().Length >= 40)
+                {
+                    results.Add(new
+                    {
+                        candidate_id = candidateId,
+                        description = existing.Trim(),
+                        was_generated = false,
+                        error = (string?)null
+                    });
+                    continue;
+                }
+
+                results.Add(new
+                {
+                    candidate_id = candidateId,
+                    description = $"Verified {make} {model} listing prepared from dealership inventory specs. Ready for showroom review.",
+                    was_generated = true,
+                    error = (string?)null
+                });
+            }
+
+            return Results.Json(new { results });
+        });
+
+        app.MapGet("/drive/v3/files/{fileId}/export", (string fileId, HttpContext ctx) =>
+        {
+            if (string.IsNullOrWhiteSpace(ctx.Request.Headers["X-Goog-Api-Key"]))
+            {
+                return Results.Json(new { error = new { code = 403, message = "API key missing" } }, statusCode: 403);
+            }
+
+            return Results.Bytes(ValidMinimalXlsxBytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        });
+
+        app.MapGet("/spreadsheets/d/{sheetId}/export", (string sheetId, HttpContext ctx) =>
+        {
+            if (string.Equals(sheetId, "public-sheet-valid-12345", StringComparison.Ordinal))
+            {
+                return Results.Bytes(ValidMinimalXlsxBytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            }
+
+            return Results.StatusCode(404);
         });
         app.MapGet("/fixtures/images/corrupted.jpg", () => Results.Bytes(CorruptedJpegBytes, "image/jpeg"));
         app.MapGet("/fixtures/images/unsupported.gif", () => Results.Bytes(UnsupportedGifBytes, "image/gif"));
@@ -465,6 +627,17 @@ public sealed class MockSupplierServer : IAsyncDisposable
         ValidMediumPngBytes = await CreateImageBytesAsync(800, 500, "png");
         ValidPngBytes = await CreateImageBytesAsync(640, 400, "png");
         ValidWebPBytes = await CreateImageBytesAsync(640, 400, "webp");
+        using (var zipMs = new MemoryStream())
+        {
+            using (var archive = new System.IO.Compression.ZipArchive(zipMs, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var entry = archive.CreateEntry("[Content_Types].xml");
+                await using var entryStream = entry.Open();
+                await using var writer = new StreamWriter(entryStream);
+                await writer.WriteAsync("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>");
+            }
+            ValidMinimalXlsxBytes = zipMs.ToArray();
+        }
         CorruptedJpegBytes = ValidJpegBytes[..(ValidJpegBytes.Length / 2)];
         UnsupportedGifBytes = await CreateImageBytesAsync(300, 200, "gif");
         UnsupportedBmpBytes = await CreateImageBytesAsync(300, 200, "bmp");

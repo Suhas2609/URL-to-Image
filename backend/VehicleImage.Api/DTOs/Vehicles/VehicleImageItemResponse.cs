@@ -13,5 +13,7 @@ public sealed record VehicleImageItemResponse(
     string Format,
     string RetrievalStrategy,
     DateTime CreatedAt,
-    DateTime UpdatedAt
+    DateTime UpdatedAt,
+    int DisplayOrder = 1,
+    bool IsPrimary = false
 );

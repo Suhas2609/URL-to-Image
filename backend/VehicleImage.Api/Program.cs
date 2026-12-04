@@ -57,6 +57,26 @@ builder.Services.AddOptions<GoogleDriveOptions>()
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
+builder.Services.AddOptions<IngressOptions>()
+    .Bind(builder.Configuration.GetSection(IngressOptions.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services.AddOptions<WorkbookCleaningOptions>()
+    .Bind(builder.Configuration.GetSection(WorkbookCleaningOptions.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services.AddOptions<AiWorkerOptions>()
+    .Bind(builder.Configuration.GetSection(AiWorkerOptions.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services.AddOptions<AwsS3Options>()
+    .Bind(builder.Configuration.GetSection(AwsS3Options.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
 // 2. Database registration (SQL Server primary; supports Sqlite provider with dedicated EF migrations)
 string dbProvider = builder.Configuration.GetValue<string>("DatabaseProvider") ?? "SqlServer";
 
@@ -159,6 +179,52 @@ builder.Services.AddHttpClient(GoogleDriveApiRetriever.HttpClientName, client =>
     };
 });
 
+builder.Services.AddHttpClient(IngressSourceResolver.SsrfGuardedHttpClientName, client =>
+{
+    client.Timeout = Timeout.InfiniteTimeSpan;
+})
+.ConfigurePrimaryHttpMessageHandler(sp =>
+{
+    var retrievalOptions = sp.GetRequiredService<IOptions<RetrievalOptions>>().Value;
+    return new System.Net.Http.SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate | System.Net.DecompressionMethods.Brotli,
+        ConnectTimeout = TimeSpan.FromSeconds(retrievalOptions.ConnectTimeoutSeconds),
+        PooledConnectionLifetime = TimeSpan.FromSeconds(retrievalOptions.PooledConnectionLifetimeSeconds),
+        MaxResponseHeadersLength = 64,
+        ConnectCallback = async (context, cancellationToken) =>
+        {
+            System.Net.IPAddress[] addresses = await System.Net.Dns.GetHostAddressesAsync(
+                context.DnsEndPoint.Host,
+                cancellationToken);
+
+            System.Net.IPAddress? safeIp = addresses.FirstOrDefault(ip => !IngressSourceResolver.IsNonPublicIpAddress(ip));
+            if (safeIp is null)
+            {
+                throw ImageIngestionException.UnsafeDestination(
+                    "Resolved destination IP address is loopback, private, or link-local and is not permitted.");
+            }
+
+            var socket = new System.Net.Sockets.Socket(safeIp.AddressFamily, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp)
+            {
+                NoDelay = true
+            };
+            try
+            {
+                await socket.ConnectAsync(new System.Net.IPEndPoint(safeIp, context.DnsEndPoint.Port), cancellationToken);
+                return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+    };
+});
+
 // 5. Retrieval and application services
 builder.Services.AddScoped<DirectImageRetriever>();
 builder.Services.AddScoped<HtmlImageRetriever>();
@@ -171,6 +237,37 @@ builder.Services.AddScoped<IImageDeliveryService>(sp => sp.GetRequiredService<Im
 builder.Services.AddScoped<VehicleService>();
 builder.Services.AddScoped<IVehicleService>(sp => sp.GetRequiredService<VehicleService>());
 builder.Services.AddScoped<IVehicleImportService, VehicleImportService>();
+builder.Services.AddScoped<IIngressSourceResolver, IngressSourceResolver>();
+builder.Services.AddSingleton<IOpenXmlArchiveValidator, OpenXmlArchiveValidator>();
+builder.Services.AddScoped<IWorkbookCleanerService, WorkbookCleanerService>();
+builder.Services.AddScoped<IVehicleRowGrouperService, VehicleRowGrouperService>();
+builder.Services.AddScoped<IStagingMediaStorage, S3StagingMediaStorage>();
+builder.Services.AddScoped<IPhase3StagingOrchestrator, Phase3StagingOrchestrator>();
+builder.Services.AddScoped<IPhase5CommitService, Phase5CommitService>();
+builder.Services.AddScoped<IVehicleExportService, VehicleExportService>();
+
+builder.Services.AddSingleton<Amazon.S3.IAmazonS3>(sp =>
+{
+    var s3Options = sp.GetRequiredService<IOptions<AwsS3Options>>().Value;
+    var region = Amazon.RegionEndpoint.GetBySystemName(s3Options.Region);
+    return new Amazon.S3.AmazonS3Client(region);
+});
+
+builder.Services.AddHttpClient<IAiSchemaMapperClient, AiSchemaMapperClient>((sp, client) =>
+{
+    var aiOptions = sp.GetRequiredService<IOptions<AiWorkerOptions>>().Value;
+    string normalizedBaseUrl = aiOptions.BaseUrl.TrimEnd('/') + "/";
+    client.BaseAddress = new Uri(normalizedBaseUrl);
+    client.Timeout = TimeSpan.FromSeconds(aiOptions.TimeoutSeconds);
+});
+
+builder.Services.AddHttpClient<IAiDescriptionClient, AiDescriptionClient>((sp, client) =>
+{
+    var aiOptions = sp.GetRequiredService<IOptions<AiWorkerOptions>>().Value;
+    string normalizedBaseUrl = aiOptions.BaseUrl.TrimEnd('/') + "/";
+    client.BaseAddress = new Uri(normalizedBaseUrl);
+    client.Timeout = TimeSpan.FromSeconds(aiOptions.TimeoutSeconds);
+});
 
 // 6. CORS for React Vite dashboard and health checks
 builder.Services.AddCors(options =>
