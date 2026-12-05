@@ -4,3 +4,7 @@ ai-worker/.env
 appsettings.Development.json
 backend/VehicleImage.Api/appsettings.Development.json
 .npm-cache/
+
+*.db
+*.db-wal
+*.db-shm
