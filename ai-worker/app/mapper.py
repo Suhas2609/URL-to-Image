@@ -134,7 +134,13 @@ async def map_columns_with_chain(
     last_exc: Exception | None = None
     for attempt in range(3):
         try:
-            raw_result = await chain.ainvoke(payload)
+            raw_result = await chain.ainvoke(
+                payload,
+                config={
+                    "run_name": "schema-column-mapping",
+                    "tags": ["schema-mapper", "vehicle-image-system"],
+                },
+            )
             return sanitize_mapping_result(raw_result, headers)
         except Exception as exc:
             last_exc = exc
