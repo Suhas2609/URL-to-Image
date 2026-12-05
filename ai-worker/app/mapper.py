@@ -25,12 +25,24 @@ MAPPING_PROMPT = ChatPromptTemplate.from_messages(
         (
             "system",
             "You are a deterministic automotive inventory schema mapper. "
-            "Given spreadsheet column headers and representative sample rows, map each column to the target Vehicle schema.\n"
+            "Given spreadsheet column headers and representative sample rows, inspect BOTH the header names AND the sample cell values to map each column to the target Vehicle schema.\n"
+            "Target Field Definitions:\n"
+            "- `make`: Vehicle manufacturer or brand (e.g., BMW, Porsche, Audi, Toyota).\n"
+            "- `model`: Core vehicle model line (e.g., M3, Taycan, X5, A4, 911).\n"
+            "- `variant`: Trim level, submodel, edition, grade, or engine/drivetrain package that distinguishes configurations of a model (e.g., 'Competition xDrive 3.0L', 'GTS Sport Turismo EV', 'M50d Automatic 3.0L AWD', 'B9 2.0 TFSI Quattro S tronic', 'LXi', 'Sport'). Always map a column containing trim, package, edition, or engine/drivetrain spec descriptors to `variant` rather than leaving `variant` null.\n"
+            "- `year`: Model or manufacturing year (4-digit integer).\n"
+            "- `vin_or_stock_number`: Vehicle Identification Number (VIN), chassis number, or dealer stock/inventory ID.\n"
+            "- `km_ran`: Odometer reading, mileage, or distance driven.\n"
+            "- `fuel_type`: Energy/propulsion source (e.g., Petrol, Diesel, Electric, Hybrid, CNG).\n"
+            "- `transmission`: Gearbox type (e.g., Automatic, Manual, DCT, CVT, S tronic).\n"
+            "- `asking_price`: Listing, retail, or asking price.\n"
+            "- `description`: Free-text seller notes, marketing summary, or condition overview.\n"
             "Rules:\n"
             "1. Return ONLY exact header strings present in the input `headers` list. Never rename, alter casing, or invent headers.\n"
-            "2. Map each canonical scalar field (`make`, `model`, `variant`, `year`, `vin_or_stock_number`, `km_ran`, `fuel_type`, `transmission`, `asking_price`, `description`) to null if absent.\n"
-            "3. Include EVERY header containing image, photo, or gallery URLs in `image_url_columns`.\n"
-            "4. Place EVERY remaining unused input header in `unmapped_headers`.",
+            "2. Map each canonical scalar field to null ONLY if no column semantically represents that concept.\n"
+            "3. Never map the same input header to more than one scalar field.\n"
+            "4. Include EVERY header containing image, photo, or gallery URLs in `image_url_columns`.\n"
+            "5. Place ONLY the remaining unused input headers (such as color, body style, or condition) in `unmapped_headers`.",
         ),
         (
             "human",

@@ -8,3 +8,27 @@ backend/VehicleImage.Api/appsettings.Development.json
 *.db
 *.db-wal
 *.db-shm
+
+# .NET build artifacts & databases
+[Bb]in/
+[Oo]bj/
+*.db
+*.db-wal
+*.db-shm
+
+# Visual Studio / VS Code local state
+.vs/
+*.suo
+*.user
+
+# Python virtualenvs & bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Frontend build & dependencies
+node_modules/
+dist/
+storage/
+vehicles_mixed_urls_test.xlsx
